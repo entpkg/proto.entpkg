@@ -1,0 +1,20 @@
+# Self-contained verification of `proto.entpkg` reflection queries, typed `ProtoCmd` builders,
+# `.esn` snippet formatters, and 7-slot `StageRoute` arbitration.
+scene ./proto.esn
+window 64 64 1
+
+frame 0.0
+expect probe.result[0] = 3.0
+expect probe.result[1] = 0.05
+expect probe.result[2] = 0.0
+expect probe.result[3] = 1.0
+expect probe.result[4] = 114.0
+expect probe.result[5] = 1.0
+expect probe.result[6] = 7.0
+expect probe.result[7] = 112.0
+expect probe.result[8] = 2.25
+expect probe.result[9] = 110.0
+expect probe.result[10] = 55.0
+expect probe.result[11] = 1.0
+expect probe.result[12] = 854.0
+expect probe.result[13] = 4.0

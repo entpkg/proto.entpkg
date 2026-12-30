@@ -1,0 +1,23 @@
+// Declarative 7-slot Stage Input / Viewport / Cursor Arbitration (`to stage`) (`proto.entpkg`).
+// Slot layout: [capture_ptr, capture_kbd, vp_x, vp_y, vp_w, vp_h, cursor_id].
+
+struct StageRoute {
+    capture_ptr: Bool;
+    capture_kbd: Bool;
+    vp_lo: Vec2;
+    vp_hi: Vec2;
+    cursor_id: Int;
+}
+
+/// Emits slot `slot` (`0..6`) for a `domain = 7` `to stage` routing output.
+fn proto_route_slot(r: StageRoute, slot: Int) -> Float {
+    return match slot {
+        0 => if r.capture_ptr { 1.0 } else { 0.0 },
+        1 => if r.capture_kbd { 1.0 } else { 0.0 },
+        2 => floor(r.vp_lo.x),
+        3 => floor(r.vp_lo.y),
+        4 => max(1.0, floor(r.vp_hi.x - r.vp_lo.x)),
+        5 => max(1.0, floor(r.vp_hi.y - r.vp_lo.y)),
+        _ => float(r.cursor_id)
+    };
+}

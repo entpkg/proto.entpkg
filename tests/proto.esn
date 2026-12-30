@@ -1,0 +1,73 @@
+//! Self-contained verification scene for `proto.entpkg` (9 reflection schemas, pure `.ent`
+//! range/category/type queries, typed `ProtoCmd` request builders, `.esn` snippet formatters,
+//! and 7-slot `StageRoute` arbitration).
+use "..";
+
+kernel test.probe@1 {
+    requires { field.write; }
+    output result: Rows<Float>;
+    compute {
+        let z24 = [0; 24];
+        let p_decl = ParamRow {
+            index: 0, valid: true, node: -1, scene_param: 0, name: z24,
+            kind: 0, widget: 0, value: 1.5, x: 1.5, y: 0.0, z: 0.0, w: 0.0,
+            default_value: 1.5, min: 0.0, max: 3.0, step: 0.05, overridden: false
+        };
+        let p_undecl = ParamRow {
+            index: 1, valid: true, node: 2, scene_param: -1, name: z24,
+            kind: 0, widget: 0, value: 0.4, x: 0.4, y: 0.0, z: 0.0, w: 0.0,
+            default_value: 0.4, min: 0.0, max: 0.0, step: 0.0, overridden: false
+        };
+        let r_decl = param_ui_range(p_decl);
+        let r_undecl = param_ui_range(p_undecl);
+
+        // "render.pbr@1" unannotated -> dot-prefix "render" ('r'=114)
+        let k_id = [114, 101, 110, 100, 101, 114, 46, 112, 98, 114, 64, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let img_t = [73, 109, 97, 103, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let kr = KernelRow {
+            index: 0, valid: true, id: k_id, category: [0; 12],
+            domain_expr: [0; 32], inputs: 0, outputs: 1, out_type: img_t
+        };
+        let cat = kernel_display_cat(kr);
+        let is_img = kernel_out_is_image(kr);
+
+        // Typed command builder & `.esn` snippet check
+        let nm = [103, 97, 105, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let cmd = proto_cmd_param_scalar(7, nm, false, 2.25);
+        let add_c0 = proto_add_node_esn_ch(7, kr, 0);  // 'n' (110)
+        let add_c7 = proto_add_node_esn_ch(7, kr, 7);  // '7' (55)
+
+        let rt = StageRoute {
+            capture_ptr: true, capture_kbd: false,
+            vp_lo: vec2(0.0, 0.0), vp_hi: vec2(854.0, 720.0), cursor_id: 4
+        };
+
+        let i = element();
+        return match i {
+            0 => r_decl.y,
+            1 => r_decl.z,
+            2 => r_undecl.x,
+            3 => r_undecl.y,
+            4 => float(cat[0]),
+            5 => if is_img { 1.0 } else { 0.0 },
+            6 => float(cmd.id),
+            7 => float(cmd.op[0]),
+            8 => cmd.value,
+            9 => float(add_c0),
+            10 => float(add_c7),
+            11 => proto_route_slot(rt, 0),
+            12 => proto_route_slot(rt, 4),
+            _ => proto_route_slot(rt, 6)
+        };
+    }
+}
+
+kernel test.view@1 {
+    requires { field.write; }
+    output result: Image;
+    compute { return vec4(0.05, 0.06, 0.09, 1.0); }
+}
+
+node probe: test.probe@1 { domain = 14; }
+node view: test.view@1 { domain = window(); }
+output result <- view.result;

@@ -1,0 +1,266 @@
+// Typed Creation Protocol Request Contract (`to protocol`, zero JSON templates!) (`proto.entpkg`).
+// Emitted as `Rows<ProtoCmd>` (typically `domain = 1`) and decoded generically by `ShellBridge`
+// into canonical Creation Protocol JSON lines.
+use "text.entpkg";
+use "world.ent";
+
+/// Native typed Creation Protocol request row (`to protocol`).
+/// Field names match standard Creation Protocol keys (`docs/PROTOCOL.md`).
+struct ProtoCmd {
+    id: Int;
+    op: [Int; 16];
+    name: [Int; 24];
+    node: [Int; 20];
+    member: [Int; 24];
+    kernel: [Int; 24];
+    text: [Int; 96];
+    raw: [Int; 64];
+    value_kind: Int;
+    value: Float;
+    vec: Vec4;
+    enabled: Bool;
+    clear: Bool;
+    list: Bool;
+}
+
+/// Canonical Creation Protocol operation name lookup (`0..17`, else inactive `[0; 16]`).
+///   0=param, 1=pause, 2=reset, 3=compose, 4=preview, 5=undo, 6=redo, 7=thumbs,
+///   8=save, 9=revert, 10=status, 11=graph, 12=kernels, 13=document,
+///   14=history, 15=prove, 16=trace, 17=evaluate.
+fn proto_op_name(code: Int) -> [Int; 16] {
+    return match code {
+        0 => [112, 97, 114, 97, 109, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],         // "param"
+        1 => [112, 97, 117, 115, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],        // "pause"
+        2 => [114, 101, 115, 101, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],       // "reset"
+        3 => [99, 111, 109, 112, 111, 115, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0],    // "compose"
+        4 => [112, 114, 101, 118, 105, 101, 119, 0, 0, 0, 0, 0, 0, 0, 0, 0],   // "preview"
+        5 => [117, 110, 100, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],         // "undo"
+        6 => [114, 101, 100, 111, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],         // "redo"
+        7 => [116, 104, 117, 109, 98, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],      // "thumbs"
+        8 => [115, 97, 118, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],          // "save"
+        9 => [114, 101, 118, 101, 114, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],     // "revert"
+        10 => [115, 116, 97, 116, 117, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],     // "status"
+        11 => [103, 114, 97, 112, 104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],       // "graph"
+        12 => [107, 101, 114, 110, 101, 108, 115, 0, 0, 0, 0, 0, 0, 0, 0, 0],  // "kernels"
+        13 => [100, 111, 99, 117, 109, 101, 110, 116, 0, 0, 0, 0, 0, 0, 0, 0], // "document"
+        14 => [104, 105, 115, 116, 111, 114, 121, 0, 0, 0, 0, 0, 0, 0, 0, 0],  // "history"
+        15 => [112, 114, 111, 118, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],      // "prove"
+        16 => [116, 114, 97, 99, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],        // "trace"
+        17 => [101, 118, 97, 108, 117, 97, 116, 101, 0, 0, 0, 0, 0, 0, 0, 0],  // "evaluate"
+        _ => [0; 16]
+    };
+}
+
+/// Inactive no-op `ProtoCmd` row (skipped cleanly by `ShellBridge`).
+fn proto_cmd_empty() -> ProtoCmd {
+    return ProtoCmd {
+        id: 0,
+        op: [0; 16],
+        name: [0; 24],
+        node: [0; 20],
+        member: [0; 24],
+        kernel: [0; 24],
+        text: [0; 96],
+        raw: [0; 64],
+        value_kind: 0,
+        value: 0.0,
+        vec: vec4(0.0, 0.0, 0.0, 1.0),
+        enabled: false,
+        clear: false,
+        list: false
+    };
+}
+
+/// Single-op request with no extra arguments (`pause`, `reset`, `undo`, `redo`, `save`, `revert`, `status`, `graph`, `kernels`, `history`, `evaluate`).
+fn proto_cmd_simple(id: Int, op_code: Int) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(op_code) };
+}
+
+/// Scene scalar (`Float` / `Int`) parameter mutation request.
+fn proto_cmd_param_scalar(id: Int, name: [Int; 24], is_int: Bool, val: Float) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(0),
+        name: name,
+        value_kind: if is_int { 1 } else { 0 },
+        value: val
+    };
+}
+
+/// Scene `Bool` parameter mutation request.
+fn proto_cmd_param_bool(id: Int, name: [Int; 24], on: Bool) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(0),
+        name: name,
+        value_kind: 2,
+        enabled: on
+    };
+}
+
+/// Scene `Vec2` (`kind=3`) / `Vec3` (`kind=4`) / `Vec4` (`kind=5`) parameter mutation request.
+fn proto_cmd_param_vec(id: Int, name: [Int; 24], kind: Int, v: Vec4) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(0),
+        name: name,
+        value_kind: clamp(kind, 3, 5),
+        vec: v
+    };
+}
+
+/// Node-targeted request (`reset` = 2, `preview` = 4, `trace` = 16).
+fn proto_cmd_node(id: Int, op_code: Int, node_id: [Int; 20]) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(op_code), node: node_id };
+}
+
+/// `compose` edit removing `node_id` (`{"edits":[{"node":...,"text":null}]}`).
+fn proto_cmd_delete_node(id: Int, node_id: [Int; 20]) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(3), node: node_id, clear: true };
+}
+
+/// `compose` edit unwiring `member` on `node_id` (`{"edits":[{"node":...,"member":...,"text":null}]}`).
+fn proto_cmd_unwire(id: Int, node_id: [Int; 20], member: [Int; 24]) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(3), node: node_id, member: member, clear: true };
+}
+
+/// Toggle live thumbnail atlas projection (`{"op":"thumbs","enabled":...}`).
+fn proto_cmd_thumbs(id: Int, enabled: Bool) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(7), enabled: enabled };
+}
+
+/// List scene documents (`{"op":"document","list":true}`).
+fn proto_cmd_document_list(id: Int) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(13), list: true };
+}
+
+/// Interval-prove a Kernel (`{"op":"prove","kernel":...}`).
+fn proto_cmd_prove(id: Int, kernel_id: [Int; 24]) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(15), kernel: kernel_id };
+}
+
+/// Raw JSON or shorthand op passthrough (e.g. from an interactive console box).
+fn proto_cmd_raw(id: Int, raw_buf: [Int; 64]) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, raw: raw_buf };
+}
+
+// ---------------------------------------------------------------- pure 1-word `.esn` snippet formatters
+
+/// Character at offset `k` within `.esn` literal `vec3(r, g, b);` or `vec4(r, g, b, a);`.
+fn proto_vec_lit_ch(v: Vec4, is_v4: Bool, k: Int) -> Int {
+    if k == 0 { return 118; } // 'v'
+    if k == 1 { return 101; } // 'e'
+    if k == 2 { return 99; }  // 'c'
+    if k == 3 { return if is_v4 { 52 } else { 51 }; }
+    if k == 4 { return 40; }  // '('
+    let k1 = k - 5;
+    let wx = number_width(v.x, 2);
+    if k1 < wx { return number_code(v.x, 2, k1); }
+    let k2 = k1 - wx;
+    if k2 == 0 { return 44; }
+    if k2 == 1 { return 32; }
+    let k3 = k2 - 2;
+    let wy = number_width(v.y, 2);
+    if k3 < wy { return number_code(v.y, 2, k3); }
+    let k4 = k3 - wy;
+    if k4 == 0 { return 44; }
+    if k4 == 1 { return 32; }
+    let k5 = k4 - 2;
+    let wz = number_width(v.z, 2);
+    if k5 < wz { return number_code(v.z, 2, k5); }
+    let k6 = k5 - wz;
+    if !is_v4 { return if k6 == 0 { 41 } else if k6 == 1 { 59 } else { 0 }; }
+    if k6 == 0 { return 44; }
+    if k6 == 1 { return 32; }
+    let k7 = k6 - 2;
+    let ww = number_width(v.w, 2);
+    if k7 < ww { return number_code(v.w, 2, k7); }
+    let k8 = k7 - ww;
+    return if k8 == 0 { 41 } else if k8 == 1 { 59 } else { 0 };
+}
+
+/// Character at offset `k` within `.esn` wire binding `<in_name> <- <src_node>.<out_name>;`.
+fn proto_wire_esn_ch(in_name: [Int; 16], src_node: [Int; 20], out_name: [Int; 16], k: Int) -> Int {
+    let li = proto_len16(in_name);
+    if k < li { return in_name[k]; }
+    let k1 = k - li;
+    if k1 == 0 || k1 == 3 { return 32; }
+    if k1 == 1 { return 60; } // '<'
+    if k1 == 2 { return 45; } // '-'
+    let k2 = k1 - 4;
+    let ls = proto_len20(src_node);
+    if k2 < ls { return src_node[k2]; }
+    let k3 = k2 - ls;
+    if k3 == 0 { return 46; } // '.'
+    let k4 = k3 - 1;
+    let lo = proto_len16(out_name);
+    if k4 < lo { return out_name[k4]; }
+    return if k4 == lo { 59 } else { 0 };
+}
+
+/// Character at offset `k` within `.esn` node declaration `node n_<seq>: <kr.id> { [domain = <expr>; ]}`.
+fn proto_add_node_esn_ch(seq: Int, kr: KernelRow, k: Int) -> Int {
+    let pre = [110, 111, 100, 101, 32, 110, 95]; // "node n_"
+    if k < 7 { return pre[k]; }
+    let k1 = k - 7;
+    let ds = digit_count(seq);
+    if k1 < ds { return digit_code(seq, k1); }
+    let k2 = k1 - ds;
+    if k2 == 0 { return 58; } // ':'
+    if k2 == 1 { return 32; } // ' '
+    let k3 = k2 - 2;
+    let lk = proto_len24(kr.id);
+    if k3 < lk { return kr.id[k3]; }
+    let k4 = k3 - lk;
+    if k4 == 0 || k4 == 2 { return 32; }
+    if k4 == 1 { return 123; } // '{'
+    let k5 = k4 - 3;
+    let has_dom = kr.domain_expr[0] != 0;
+    let need_dom = has_dom || kr.inputs == 0;
+    if !need_dom { return if k5 == 0 { 125 } else { 0 }; }
+    let dpre = [100, 111, 109, 97, 105, 110, 32, 61, 32]; // "domain = "
+    if k5 < 9 { return dpre[k5]; }
+    let k6 = k5 - 9;
+    let ld = if has_dom { proto_len32(kr.domain_expr) } else if kernel_out_is_image(kr) { 8 } else { 1 };
+    if k6 < ld {
+        if has_dom { return kr.domain_expr[k6]; }
+        if kernel_out_is_image(kr) {
+            let dw = [119, 105, 110, 100, 111, 119, 40, 41]; // "window()"
+            return dw[k6];
+        }
+        return 49; // '1'
+    }
+    let k7 = k6 - ld;
+    if k7 == 0 { return 59; }
+    if k7 == 1 { return 32; }
+    if k7 == 2 { return 125; }
+    return 0;
+}
+
+/// Character at offset `k` within `.esn` node parameter edit `<np.name> = <val|bool|vec3|vec4>;`.
+fn proto_node_param_esn_ch(np: ParamRow, val: Float, rgba: Vec4, is_vec: Bool, k: Int) -> Int {
+    let lp = proto_len24(np.name);
+    if k < lp { return np.name[k]; }
+    let k1 = k - lp;
+    if k1 == 0 || k1 == 2 { return 32; }
+    if k1 == 1 { return 61; } // '='
+    let k2 = k1 - 3;
+    if is_vec { return proto_vec_lit_ch(rgba, np.kind == 5, k2); }
+    if np.kind == 2 {
+        let on = val > 0.5;
+        let lb = if on { 4 } else { 5 };
+        if k2 < lb {
+            let t_a = [116, 114, 117, 101];
+            let f_a = [102, 97, 108, 115, 101];
+            return if on { t_a[k2] } else { f_a[k2] };
+        }
+        return if k2 == lb { 59 } else { 0 };
+    }
+    let places = if np.kind == 1 { 0 } else { 3 };
+    let vw = number_width(val, places);
+    if k2 < vw { return number_code(val, places, k2); }
+    return if k2 == vw { 59 } else { 0 };
+}
