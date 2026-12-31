@@ -11,9 +11,12 @@
 //!                  and ergonomic request builders.
 //!   - `stage.ent`: Declarative 7-slot `StageRoute` helper (`proto_route_slot`) for `to stage`
 //!                  input/viewport/cursor arbitration.
-//!   - `panel.ent`: Zero-font, zero-shell-chrome pluggable PROTO Creation Protocol Console module
+//!   - `complete.ent`: 24-op Creation Protocol autocomplete engine (case-insensitive prefix
+//!                     matching, inline ghost suffix, smart `Tab` JSON template expansion).
+//!   - `panel.ent`: Zero-font, zero-shell-chrome pluggable minimalist Human + AI PROTO Bus panel
 //!                  (`ProtoPanelState`, `ProtoPanelTheme`, `proto_panel_step`, `proto_panel_cmd`,
-//!                  `proto_panel_emit_slot`) designed to plug into any `ui_ecs.entpkg` Studio Chassis.
+//!                  `proto_panel_emit_slot`, draggable optical split sash & `Tab` autocomplete)
+//!                  designed to plug into any `ui_ecs.entpkg` Studio Chassis.
 package proto@1 { language = 3; ir = 1; }
 
 use "text.entpkg";

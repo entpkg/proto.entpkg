@@ -14,6 +14,10 @@ struct StatusRow {
     frame: Int;
     fps: Float;
     frame_ms: Float;
+    cpu_ms: Float;
+    gpu_ms: Float;
+    wait_ms: Float;
+    present_ms: Float;
     node_count: Int;
     edge_count: Int;
     param_count: Int;
@@ -102,6 +106,7 @@ struct TimingRow {
     id: [Int; 20];
     ms: Float;
     pct: Float;
+    on_gpu: Bool;
 }
 
 /// Registered non-internal Kernel manifest signature (`__world__/kernels.json`).

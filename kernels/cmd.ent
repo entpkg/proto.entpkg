@@ -142,8 +142,34 @@ fn proto_cmd_prove(id: Int, kernel_id: [Int; 24]) -> ProtoCmd {
     return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(15), kernel: kernel_id };
 }
 
-/// Raw JSON or shorthand op passthrough (e.g. from an interactive console box).
+/// Single-step a paused target world by 1 tick (`{"op":"pause","step":1}`).
+fn proto_cmd_pause_step(id: Int) -> ProtoCmd {
+    let raw: [Int; 64] = [
+        123, 34, 111, 112, 34, 58, 34, 112, 97, 117, 115, 101, 34, 44, 34, 115,
+        116, 101, 112, 34, 58, 49, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    return ProtoCmd { ..proto_cmd_empty(), id: id, raw: raw };
+}
+
+/// Resumes a paused target world (`{"op":"pause","paused":false}`).
+fn proto_cmd_resume(id: Int) -> ProtoCmd {
+    let raw: [Int; 64] = [
+        123, 34, 111, 112, 34, 58, 34, 112, 97, 117, 115, 101, 34, 44, 34, 112,
+        97, 117, 115, 101, 100, 34, 58, 102, 97, 108, 115, 101, 125, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    return ProtoCmd { ..proto_cmd_empty(), id: id, raw: raw };
+}
+
+/// Raw JSON or shorthand op passthrough (auto-expands ergonomic `play` & `step` aliases).
 fn proto_cmd_raw(id: Int, raw_buf: [Int; 64]) -> ProtoCmd {
+    let is_play = raw_buf[0] == 112 && raw_buf[1] == 108 && raw_buf[2] == 97 && raw_buf[3] == 121 && raw_buf[4] == 0;
+    if is_play { return proto_cmd_resume(id); }
+    let is_step = raw_buf[0] == 115 && raw_buf[1] == 116 && raw_buf[2] == 101 && raw_buf[3] == 112 && raw_buf[4] == 0;
+    if is_step { return proto_cmd_pause_step(id); }
     return ProtoCmd { ..proto_cmd_empty(), id: id, raw: raw_buf };
 }
 

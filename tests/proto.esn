@@ -1,6 +1,6 @@
 //! Self-contained verification scene for `proto.entpkg` (9 reflection schemas, pure `.ent`
 //! range/category/type queries, typed `ProtoCmd` request builders, `.esn` snippet formatters,
-//! and 7-slot `StageRoute` arbitration).
+//! 24-op autocomplete engine, strict error envelope check, and 7-slot `StageRoute` arbitration).
 use "..";
 
 kernel test.probe@1 {
@@ -31,11 +31,20 @@ kernel test.probe@1 {
         let cat = kernel_display_cat(kr);
         let is_img = kernel_out_is_image(kr);
 
-        // Typed command builder & `.esn` snippet check
+        // Typed command builders & `.esn` snippet check
         let nm = [103, 97, 105, 110, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         let cmd = proto_cmd_param_scalar(7, nm, false, 2.25);
+        let step_cmd = proto_cmd_pause_step(9);
         let add_c0 = proto_add_node_esn_ch(7, kr, 0);  // 'n' (110)
         let add_c7 = proto_add_node_esn_ch(7, kr, 7);  // '7' (55)
+
+        // Autocomplete engine: "st" matches op 0 ("status") and op 7 ("step"); expand "step" -> '{"op":"pause","step":1}' (23)
+        var pbuf = [0; 64];
+        pbuf[0] = 115; pbuf[1] = 116; // "st"
+        let ac0 = pc_nth_match(pbuf, 2, 0);
+        let ac1 = pc_nth_match(pbuf, 2, 1);
+        let exp_step = pc_expand_buf(7, [0; 20], z24);
+        let exp_len = pc_expand_len(7, [0; 20], z24);
 
         let rt = StageRoute {
             capture_ptr: true, capture_kbd: false,
@@ -57,7 +66,13 @@ kernel test.probe@1 {
             10 => float(add_c7),
             11 => proto_route_slot(rt, 0),
             12 => proto_route_slot(rt, 4),
-            _ => proto_route_slot(rt, 6)
+            13 => proto_route_slot(rt, 6),
+            14 => float(step_cmd.raw[0]),
+            15 => float(step_cmd.raw[21]),
+            16 => float(ac0),
+            17 => float(ac1),
+            18 => float(exp_len),
+            _ => float(exp_step[21])
         };
     }
 }
@@ -68,6 +83,6 @@ kernel test.view@1 {
     compute { return vec4(0.05, 0.06, 0.09, 1.0); }
 }
 
-node probe: test.probe@1 { domain = 14; }
+node probe: test.probe@1 { domain = 20; }
 node view: test.view@1 { domain = window(); }
 output result <- view.result;

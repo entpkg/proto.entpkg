@@ -1,0 +1,223 @@
+// Pure-JIT Creation Protocol Command Autocomplete Engine (`proto.entpkg`):
+//   - 24 real Creation Protocol ops + smart aliases (`play`, `step`, `trace`, `prove`, `param`, `compose`, ...)
+//   - Case-insensitive prefix matcher for inline ghost completion + `Tab` accept + clickable pills
+//   - Auto-fills active target `node_id` / `kernel_id` into `trace` & `prove` JSON templates
+use "ui.entpkg";
+use "ui_ecs.entpkg";
+
+fn pc_op_count() -> Int { return 24; }
+
+fn pc_lower(c: Int) -> Int {
+    return if c >= 65 && c <= 90 { c + 32 } else { c };
+}
+
+fn pc_op_len(op: Int) -> Int {
+    return match op {
+        0 => 6,  // status
+        1 => 5,  // graph
+        2 => 7,  // kernels
+        3 => 7,  // catalog
+        4 => 7,  // history
+        5 => 5,  // pause
+        6 => 4,  // play
+        7 => 4,  // step
+        8 => 5,  // trace
+        9 => 5,  // prove
+        10 => 5, // param
+        11 => 7, // compose
+        12 => 7, // preview
+        13 => 8, // document
+        14 => 8, // evaluate
+        15 => 5, // reset
+        16 => 4, // save
+        17 => 4, // undo
+        18 => 4, // redo
+        19 => 6, // verify
+        20 => 8, // universe
+        21 => 8, // snapshot
+        22 => 6, // revert
+        _ => 9   // attention
+    };
+}
+
+fn pc_op_pack0(op: Int) -> IVec4 {
+    return match op {
+        0 => ivec4(up_pack4(115, 116, 97, 116), up_pack4(117, 115, 0, 0), 0, 0),
+        1 => ivec4(up_pack4(103, 114, 97, 112), up_pack4(104, 0, 0, 0), 0, 0),
+        2 => ivec4(up_pack4(107, 101, 114, 110), up_pack4(101, 108, 115, 0), 0, 0),
+        3 => ivec4(up_pack4(99, 97, 116, 97), up_pack4(108, 111, 103, 0), 0, 0),
+        4 => ivec4(up_pack4(104, 105, 115, 116), up_pack4(111, 114, 121, 0), 0, 0),
+        5 => ivec4(up_pack4(112, 97, 117, 115), up_pack4(101, 0, 0, 0), 0, 0),
+        6 => ivec4(up_pack4(112, 108, 97, 121), 0, 0, 0),
+        7 => ivec4(up_pack4(115, 116, 101, 112), 0, 0, 0),
+        8 => ivec4(up_pack4(116, 114, 97, 99), up_pack4(101, 0, 0, 0), 0, 0),
+        9 => ivec4(up_pack4(112, 114, 111, 118), up_pack4(101, 0, 0, 0), 0, 0),
+        10 => ivec4(up_pack4(112, 97, 114, 97), up_pack4(109, 0, 0, 0), 0, 0),
+        11 => ivec4(up_pack4(99, 111, 109, 112), up_pack4(111, 115, 101, 0), 0, 0),
+        12 => ivec4(up_pack4(112, 114, 101, 118), up_pack4(105, 101, 119, 0), 0, 0),
+        13 => ivec4(up_pack4(100, 111, 99, 117), up_pack4(109, 101, 110, 116), 0, 0),
+        14 => ivec4(up_pack4(101, 118, 97, 108), up_pack4(117, 97, 116, 101), 0, 0),
+        15 => ivec4(up_pack4(114, 101, 115, 101), up_pack4(116, 0, 0, 0), 0, 0),
+        16 => ivec4(up_pack4(115, 97, 118, 101), 0, 0, 0),
+        17 => ivec4(up_pack4(117, 110, 100, 111), 0, 0, 0),
+        18 => ivec4(up_pack4(114, 101, 100, 111), 0, 0, 0),
+        19 => ivec4(up_pack4(118, 101, 114, 105), up_pack4(102, 121, 0, 0), 0, 0),
+        20 => ivec4(up_pack4(117, 110, 105, 118), up_pack4(101, 114, 115, 101), 0, 0),
+        21 => ivec4(up_pack4(115, 110, 97, 112), up_pack4(115, 104, 111, 116), 0, 0),
+        22 => ivec4(up_pack4(114, 101, 118, 101), up_pack4(114, 116, 0, 0), 0, 0),
+        _ => ivec4(up_pack4(97, 116, 116, 101), up_pack4(110, 116, 105, 111), up_pack4(110, 0, 0, 0), 0)
+    };
+}
+
+fn pc_op_char(op: Int, k: Int) -> Int {
+    if k < 0 || k >= pc_op_len(op) { return 0; }
+    return up_unpack_char(pc_op_pack0(op), ivec4(0, 0, 0, 0), k);
+}
+
+/// True when `buf[0..blen]` is a case-insensitive prefix of op `op` (and not raw `{...}` JSON).
+fn pc_matches(op: Int, buf: [Int; 64], blen: Int) -> Bool {
+    if blen <= 0 { return op == 0 || op == 1 || op == 8 || op == 9; }
+    if buf[0] == 123 { return false; }
+    let olen = pc_op_len(op);
+    if blen > olen { return false; }
+    let lim = min(blen, 12);
+    let diff = loop lim with d = 0 {
+        let i = index();
+        if pc_lower(buf[clamp(i, 0, 63)]) != pc_op_char(op, i) { d + 1 } else { d }
+    };
+    return diff == 0;
+}
+
+/// Returns the `want`-th matching op ID (`0..23`), or `-1` if fewer than `want + 1` match.
+fn pc_nth_match(buf: [Int; 64], blen: Int, want: Int) -> Int {
+    if want < 0 { return -1; }
+    let res = loop pc_op_count() with acc = ivec2(0, -1) {
+        if acc.y >= 0 { acc }
+        else if pc_matches(index(), buf, blen) {
+            if acc.x == want { ivec2(acc.x + 1, index()) } else { ivec2(acc.x + 1, -1) }
+        } else { acc }
+    };
+    return res.y;
+}
+
+/// Packs the remaining ghost suffix `op[blen..olen]` for inline autocomplete preview.
+fn pc_ghost_pack0(op: Int, blen: Int) -> IVec4 {
+    let c0 = pc_op_char(op, blen + 0); let c1 = pc_op_char(op, blen + 1);
+    let c2 = pc_op_char(op, blen + 2); let c3 = pc_op_char(op, blen + 3);
+    let c4 = pc_op_char(op, blen + 4); let c5 = pc_op_char(op, blen + 5);
+    let c6 = pc_op_char(op, blen + 6); let c7 = pc_op_char(op, blen + 7);
+    let c8 = pc_op_char(op, blen + 8);
+    return ivec4(up_pack4(c0, c1, c2, c3), up_pack4(c4, c5, c6, c7), up_pack4(c8, 0, 0, 0), 0);
+}
+
+fn pc_str_len20(a: [Int; 20]) -> Int {
+    return loop 20 with acc = 0 { if a[index()] != 0 && acc == index() { acc + 1 } else { acc } };
+}
+
+fn pc_str_len24(a: [Int; 24]) -> Int {
+    return loop 24 with acc = 0 { if a[index()] != 0 && acc == index() { acc + 1 } else { acc } };
+}
+
+/// Character at offset `k` of the smart expansion template for op `op` (0 past end).
+fn pc_expand_char(op: Int, node_id: [Int; 20], kernel_id: [Int; 24], k: Int) -> Int {
+    if k < 0 || k >= 64 { return 0; }
+    // 5: {"op":"pause","paused":true} (28)
+    if op == 5 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 112, 97, 117, 115, 101, 34, 44, 34, 112, 97, 117, 115, 101, 100, 34, 58, 116, 114, 117, 101, 125];
+        return if k < 28 { a[clamp(k, 0, 27)] } else { 0 };
+    }
+    // 6: {"op":"pause","paused":false} (29)
+    if op == 6 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 112, 97, 117, 115, 101, 34, 44, 34, 112, 97, 117, 115, 101, 100, 34, 58, 102, 97, 108, 115, 101, 125];
+        return if k < 29 { a[clamp(k, 0, 28)] } else { 0 };
+    }
+    // 7: {"op":"pause","step":1} (23)
+    if op == 7 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 112, 97, 117, 115, 101, 34, 44, 34, 115, 116, 101, 112, 34, 58, 49, 125];
+        return if k < 23 { a[clamp(k, 0, 22)] } else { 0 };
+    }
+    // 8: {"op":"trace","node":"<node_id>"}
+    if op == 8 {
+        let pre = [123, 34, 111, 112, 34, 58, 34, 116, 114, 97, 99, 101, 34, 44, 34, 110, 111, 100, 101, 34, 58, 34];
+        if k < 22 { return pre[clamp(k, 0, 21)]; }
+        let ln = pc_str_len20(node_id);
+        let k1 = k - 22;
+        if k1 < ln { return node_id[clamp(k1, 0, 19)]; }
+        let k2 = k1 - ln;
+        return if k2 == 0 { 34 } else if k2 == 1 { 125 } else { 0 };
+    }
+    // 9: {"op":"prove","kernel":"<kernel_id>"}
+    if op == 9 {
+        let pre = [123, 34, 111, 112, 34, 58, 34, 112, 114, 111, 118, 101, 34, 44, 34, 107, 101, 114, 110, 101, 108, 34, 58, 34];
+        if k < 24 { return pre[clamp(k, 0, 23)]; }
+        let lk = pc_str_len24(kernel_id);
+        let k1 = k - 24;
+        if k1 < lk { return kernel_id[clamp(k1, 0, 23)]; }
+        let k2 = k1 - lk;
+        return if k2 == 0 { 34 } else if k2 == 1 { 125 } else { 0 };
+    }
+    // 10: {"op":"param","name":"","value":0} (34)
+    if op == 10 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 112, 97, 114, 97, 109, 34, 44, 34, 110, 97, 109, 101, 34, 58, 34, 34, 44, 34, 118, 97, 108, 117, 101, 34, 58, 48, 125];
+        return if k < 34 { a[clamp(k, 0, 33)] } else { 0 };
+    }
+    // 11: {"op":"compose","edits":[]} (27)
+    if op == 11 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 99, 111, 109, 112, 111, 115, 101, 34, 44, 34, 101, 100, 105, 116, 115, 34, 58, 91, 93, 125];
+        return if k < 27 { a[clamp(k, 0, 26)] } else { 0 };
+    }
+    // 12: {"op":"preview","node":null} (28)
+    if op == 12 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 112, 114, 101, 118, 105, 101, 119, 34, 44, 34, 110, 111, 100, 101, 34, 58, 110, 117, 108, 108, 125];
+        return if k < 28 { a[clamp(k, 0, 27)] } else { 0 };
+    }
+    // 13: {"op":"document","list":true} (29)
+    if op == 13 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 100, 111, 99, 117, 109, 101, 110, 116, 34, 44, 34, 108, 105, 115, 116, 34, 58, 116, 114, 117, 101, 125];
+        return if k < 29 { a[clamp(k, 0, 28)] } else { 0 };
+    }
+    // 20: {"op":"universe","action":"list"} (33)
+    if op == 20 {
+        let a = [123, 34, 111, 112, 34, 58, 34, 117, 110, 105, 118, 101, 114, 115, 101, 34, 44, 34, 97, 99, 116, 105, 111, 110, 34, 58, 34, 108, 105, 115, 116, 34, 125];
+        return if k < 33 { a[clamp(k, 0, 32)] } else { 0 };
+    }
+    return pc_op_char(op, k);
+}
+
+fn pc_expand_len(op: Int, node_id: [Int; 20], kernel_id: [Int; 24]) -> Int {
+    return match op {
+        5 => 28, 6 => 29, 7 => 23,
+        8 => min(64, 24 + pc_str_len20(node_id)),
+        9 => min(64, 26 + pc_str_len24(kernel_id)),
+        10 => 34, 11 => 27, 12 => 28, 13 => 29, 20 => 33,
+        _ => pc_op_len(op)
+    };
+}
+
+/// Fills a 64-char prompt buffer with the smart expansion of op `op`.
+fn pc_expand_buf(op: Int, node_id: [Int; 20], kernel_id: [Int; 24]) -> [Int; 64] {
+    var out = [0; 64];
+    loop 64 {
+        let k = index();
+        let ch = pc_expand_char(op, node_id, kernel_id, k);
+        if ch == 0 { break; }
+        out[k] = ch;
+    }
+    return out;
+}
+
+/// Floating horizontal autocomplete suggestion bar hovering 2px above the bottom REPL prompt.
+fn proto_panel_suggest_bar_rect(area: Rect, s: Float) -> Rect {
+    let k = ui_scale(s);
+    let y1 = max(area.lo.y + 44.0 * k, area.hi.y - 26.0 * k);
+    return Rect { lo: vec2(area.lo.x, max(area.lo.y + 24.0 * k, y1 - 21.0 * k)), hi: vec2(area.hi.x, y1) };
+}
+
+/// Slot `idx` (`0..3`) pill rect inside the floating autocomplete strip.
+fn proto_panel_suggest_pill_rect(bar: Rect, s: Float, idx: Int) -> Rect {
+    let k = ui_scale(s);
+    let gap = 4.0 * k;
+    let pw = max(36.0 * k, (rect_size(bar).x - 42.0 * k - 3.0 * gap) * 0.25);
+    let x0 = bar.lo.x + 36.0 * k + float(idx) * (pw + gap);
+    return Rect { lo: vec2(x0, bar.lo.y + 2.5 * k), hi: vec2(min(bar.hi.x - 3.0 * k, x0 + pw), bar.hi.y - 2.5 * k) };
+}

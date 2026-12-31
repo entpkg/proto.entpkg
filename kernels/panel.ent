@@ -1,19 +1,22 @@
-// Pluggable Creation Protocol Console Panel Module (`proto.entpkg`).
+// Pluggable Minimalist Human + AI Creation Protocol Bus Panel (`proto.entpkg`):
 // Zero-font, zero-shell-chrome, theme-agnostic Studio panel plugin built purely on `ui_ecs.entpkg`:
-//   - Any Studio/Shell Chassis provides a dock slot (`area`, `content`), `ProtoPanelTheme`, and shared
-//     `font_atlas` + `tile_bin` compositor.
-//   - `proto_panel_step` handles all hit-testing, scrolling, typing, filtering, and timeline pinning.
-//   - `proto_panel_emit_slot` (`slots 0..159`) emits pure-JIT `Rows<UiPrim>` into the Chassis compositor.
-//   - `proto_panel_cmd` maps panel interactions into typed `ProtoCmd` rows (`to protocol`).
+//   - Top Single-Line Bus Bar: `ALL | AI | UI | FS` filters + count + live pulse / clickable `#seq` unpin
+//   - Middle Live Co-Creation Stream: color-railed Human (`UI`), Agent (`AI`), & Filesystem (`FS`) feed
+//   - Draggable Horizontal Optical Split Sash between Stream and Inspector (`split_ratio` in 0.16..0.84)
+//   - Unified Optical `TX / RX` Inspector: micro-header + `>` Request + `<` scrollable syntax-highlighted Reply
+//   - Bottom Terminal Prompt Bar: `> op or {"op":...}` REPL + inline Ghost + `Tab` / clickable autocomplete + `RUN` + `×`
 use "text.entpkg";
 use "ui.entpkg";
 use "ui_ecs.entpkg";
 use "world.ent";
 use "cmd.ent";
+use "complete.ent";
 
 /// Theme & host-compositor binding supplied by the mounting Studio Chassis.
 struct ProtoPanelTheme {
+    hdr_rgb: Vec3;
     card_rgb: Vec3;
+    card_hover_rgb: Vec3;
     btn_rgb: Vec3;
     btn_hover_rgb: Vec3;
     track_rgb: Vec3;
@@ -33,18 +36,19 @@ struct ProtoPanelTheme {
 struct ProtoPanelState {
     filter: Int;         // 0 = ALL, 1 = AI, 2 = UI, 3 = FS
     sel_seq: Int;        // 0 = LIVE latest, >0 = pinned event seq
+    split_ratio: Float;  // 0.16..0.84 vertical Stream / Inspector split (default 0.48)
     log_scroll: Float;
     rx_scroll: Float;
     focus: Bool;
     buf: [Int; 64];
     len: Int;
-    drag_mode: Int;      // 0 = none, 1 = log scrollbar, 2 = rx scrollbar
+    drag_mode: Int;      // 0 = none, 1 = log scrollbar, 2 = rx scrollbar, 3 = split sash
     drag_anchor_y: Float;
     drag_start: Float;
-    hover_kind: Int;     // 0=none, 1=chip, 2=input, 3=send, 4=clr, 5=filter, 6=row, 7=log_sb, 8=rx_sb
+    hover_kind: Int;     // 0=none, 1=live/unpin, 2=input, 3=run, 4=clr, 5=filter, 6=row, 7=log_sb, 8=rx_sb, 9=sash, 10=suggest
     hover_idx: Int;
     cmd_seq: Int;
-    cmd_kind: Int;       // 0 = none, 1 = quick chip (0..7), 2 = raw console
+    cmd_kind: Int;       // 0 = none, 2 = raw console
     cmd_arg: Int;
     capture_ptr: Bool;
     capture_kbd: Bool;
@@ -55,58 +59,78 @@ struct ProtoPanelState {
 
 fn proto_panel_adv(ch: Float) -> Float { return ch * 0.54; }
 
+fn proto_panel_split_clamped(split: Float) -> Float {
+    return clamp(if split > 0.05 { split } else { 0.48 }, 0.16, 0.84);
+}
+
 fn proto_panel_header_rect(area: Rect, s: Float) -> Rect {
     let k = ui_scale(s);
-    return Rect { lo: area.lo, hi: vec2(area.hi.x, min(area.hi.y, area.lo.y + 26.0 * k)) };
+    return Rect { lo: area.lo, hi: vec2(area.hi.x, min(area.hi.y, area.lo.y + 22.0 * k)) };
 }
 
-/// 4x2 grid of one-click Creation Protocol op chips (`idx = 0..7`).
-fn proto_panel_chip_rect(area: Rect, s: Float, idx: Int) -> Rect {
-    let k = ui_scale(s);
-    let col = idx % 4;
-    let row = idx / 4;
-    let gap = 3.5 * k;
-    let cw = max(24.0 * k, (rect_size(area).x - 3.0 * gap) * 0.25);
-    let ch = 19.0 * k;
-    let x0 = area.lo.x + float(col) * (cw + gap);
-    let y0 = area.lo.y + 30.0 * k + float(row) * (ch + gap);
-    return Rect { lo: vec2(x0, y0), hi: vec2(x0 + cw, y0 + ch) };
-}
-
-fn proto_panel_input_rect(area: Rect, s: Float) -> Rect {
-    let k = ui_scale(s);
-    let y0 = area.lo.y + 76.0 * k;
-    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(max(area.lo.x + 40.0 * k, area.hi.x - 66.0 * k), y0 + 23.0 * k) };
-}
-
-fn proto_panel_send_rect(area: Rect, s: Float) -> Rect {
-    let k = ui_scale(s);
-    let y0 = area.lo.y + 76.0 * k;
-    return Rect { lo: vec2(max(area.lo.x + 44.0 * k, area.hi.x - 62.0 * k), y0), hi: vec2(max(area.lo.x + 68.0 * k, area.hi.x - 23.0 * k), y0 + 23.0 * k) };
-}
-
-fn proto_panel_clr_rect(area: Rect, s: Float) -> Rect {
-    let k = ui_scale(s);
-    let y0 = area.lo.y + 76.0 * k;
-    return Rect { lo: vec2(max(area.lo.x + 71.0 * k, area.hi.x - 20.0 * k), y0), hi: vec2(area.hi.x, y0 + 23.0 * k) };
-}
-
-/// 4 source filter pills (`0=ALL, 1=AI, 2=UI, 3=FS`) right above the live event timeline.
+/// 4 source filter pills (`0=ALL, 1=AI, 2=UI, 3=FS`) in the top single-line bus bar.
 fn proto_panel_filter_rect(area: Rect, s: Float, idx: Int) -> Rect {
     let k = ui_scale(s);
-    let y0 = area.lo.y + 104.0 * k;
-    let cw = 36.0 * k;
+    let y0 = area.lo.y + 2.0 * k;
+    let cw = 34.0 * k;
     let x0 = area.lo.x + float(idx) * (cw + 3.0 * k);
     return Rect { lo: vec2(x0, y0), hi: vec2(min(area.hi.x, x0 + cw), y0 + 18.0 * k) };
 }
 
-/// Scrollable Human + AI + File-Reload live protocol event timeline container.
-fn proto_panel_log_rect(area: Rect, s: Float) -> Rect {
+/// Right-aligned live/pinned status pill inside the top bus bar (click when pinned to return to LIVE).
+fn proto_panel_live_pill_rect(area: Rect, s: Float) -> Rect {
     let k = ui_scale(s);
-    let y0 = area.lo.y + 126.0 * k;
-    let rem = max(0.0, area.hi.y - y0);
-    let lh = clamp(rem * 0.44, min(rem, 56.0 * k), 196.0 * k);
-    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(area.hi.x, min(area.hi.y, y0 + lh)) };
+    let y0 = area.lo.y + 2.0 * k;
+    return Rect { lo: vec2(max(area.lo.x + 150.0 * k, area.hi.x - 56.0 * k), y0), hi: vec2(area.hi.x, y0 + 18.0 * k) };
+}
+
+/// Bottom-anchored Command Prompt bar Y0 (terminal REPL for Human + Agent ops).
+fn proto_panel_prompt_y0(area: Rect, s: Float) -> Float {
+    let k = ui_scale(s);
+    return max(area.lo.y + 76.0 * k, area.hi.y - 24.0 * k);
+}
+
+fn proto_panel_input_rect(area: Rect, s: Float) -> Rect {
+    let k = ui_scale(s);
+    let y0 = proto_panel_prompt_y0(area, s);
+    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(max(area.lo.x + 40.0 * k, area.hi.x - 62.0 * k), area.hi.y) };
+}
+
+fn proto_panel_send_rect(area: Rect, s: Float) -> Rect {
+    let k = ui_scale(s);
+    let y0 = proto_panel_prompt_y0(area, s);
+    return Rect { lo: vec2(max(area.lo.x + 44.0 * k, area.hi.x - 59.0 * k), y0), hi: vec2(max(area.lo.x + 68.0 * k, area.hi.x - 23.0 * k), area.hi.y) };
+}
+
+fn proto_panel_clr_rect(area: Rect, s: Float) -> Rect {
+    let k = ui_scale(s);
+    let y0 = proto_panel_prompt_y0(area, s);
+    return Rect { lo: vec2(max(area.lo.x + 71.0 * k, area.hi.x - 20.0 * k), y0), hi: vec2(area.hi.x, area.hi.y) };
+}
+
+/// Scrollable Human + AI + File-Reload live protocol event timeline container (resizable via `split`).
+fn proto_panel_log_rect(area: Rect, s: Float, split: Float) -> Rect {
+    let k = ui_scale(s);
+    let y0 = area.lo.y + 25.0 * k;
+    let body_hi = max(y0 + 36.0 * k, proto_panel_prompt_y0(area, s) - 5.0 * k);
+    let rem = max(0.0, body_hi - y0);
+    let sash_gap = 8.0 * k;
+    let min_lh = min(rem * 0.42, 38.0 * k);
+    let max_lh = max(min_lh, rem - sash_gap - min(rem * 0.45, 72.0 * k));
+    let lh = clamp(rem * proto_panel_split_clamped(split), min_lh, max_lh);
+    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(area.hi.x, min(body_hi, y0 + lh)) };
+}
+
+/// Center Y of the draggable horizontal breathing split sash between Stream and Inspector.
+fn proto_panel_split_y(area: Rect, s: Float, split: Float) -> Float {
+    return proto_panel_log_rect(area, s, split).hi.y + 4.0 * ui_scale(s);
+}
+
+/// Generous 10px vertical hit band for dragging the Stream/Inspector split sash.
+fn proto_panel_split_hit_rect(area: Rect, s: Float, split: Float) -> Rect {
+    let k = ui_scale(s);
+    let cy = proto_panel_split_y(area, s, split);
+    return Rect { lo: vec2(area.lo.x, cy - 5.0 * k), hi: vec2(area.hi.x, cy + 5.0 * k) };
 }
 
 fn proto_panel_row_pitch(s: Float) -> Float { return 21.0 * ui_scale(s); }
@@ -117,28 +141,32 @@ fn proto_panel_row_rect(log_r: Rect, s: Float, row_i: Int, scroll: Float) -> Rec
     return Rect { lo: vec2(log_r.lo.x + 3.0 * k, y0), hi: vec2(max(log_r.lo.x + 6.0 * k, log_r.hi.x - 3.0 * k), y0 + 19.0 * k) };
 }
 
-fn proto_panel_log_sb_rect(area: Rect, s: Float) -> Rect {
+fn proto_panel_log_sb_rect(area: Rect, s: Float, split: Float) -> Rect {
     let k = ui_scale(s);
-    let lr = proto_panel_log_rect(area, s);
+    let lr = proto_panel_log_rect(area, s, split);
     return Rect { lo: vec2(area.hi.x + 2.0 * k, lr.lo.y + 2.0 * k), hi: vec2(area.hi.x + 8.5 * k, max(lr.lo.y + 4.0 * k, lr.hi.y - 2.0 * k)) };
 }
 
-fn proto_panel_tx_rect(area: Rect, s: Float) -> Rect {
+/// Top request section of the unified `TX / RX` Inspector card.
+fn proto_panel_tx_rect(area: Rect, s: Float, split: Float) -> Rect {
     let k = ui_scale(s);
-    let y0 = proto_panel_log_rect(area, s).hi.y + 5.0 * k;
-    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(area.hi.x, min(area.hi.y, y0 + 36.0 * k)) };
+    let y0 = proto_panel_log_rect(area, s, split).hi.y + 8.0 * k;
+    let body_hi = max(y0 + 30.0 * k, proto_panel_prompt_y0(area, s) - 5.0 * k);
+    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(area.hi.x, min(body_hi - 24.0 * k, y0 + 46.0 * k)) };
 }
 
-fn proto_panel_rx_rect(area: Rect, s: Float) -> Rect {
+/// Bottom scrollable reply section fused seamlessly into the same Inspector card.
+fn proto_panel_rx_rect(area: Rect, s: Float, split: Float) -> Rect {
     let k = ui_scale(s);
-    let y0 = proto_panel_tx_rect(area, s).hi.y + 5.0 * k;
-    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(area.hi.x, max(y0 + 30.0 * k, area.hi.y)) };
+    let y0 = proto_panel_tx_rect(area, s, split).hi.y;
+    let body_hi = max(y0 + 24.0 * k, proto_panel_prompt_y0(area, s) - 5.0 * k);
+    return Rect { lo: vec2(area.lo.x, y0), hi: vec2(area.hi.x, body_hi) };
 }
 
-fn proto_panel_rx_sb_rect(area: Rect, s: Float) -> Rect {
+fn proto_panel_rx_sb_rect(area: Rect, s: Float, split: Float) -> Rect {
     let k = ui_scale(s);
-    let rx = proto_panel_rx_rect(area, s);
-    return Rect { lo: vec2(area.hi.x + 2.0 * k, rx.lo.y + 18.0 * k), hi: vec2(area.hi.x + 8.5 * k, max(rx.lo.y + 20.0 * k, rx.hi.y - 2.0 * k)) };
+    let rx = proto_panel_rx_rect(area, s, split);
+    return Rect { lo: vec2(area.hi.x + 2.0 * k, rx.lo.y + 4.0 * k), hi: vec2(area.hi.x + 8.5 * k, max(rx.lo.y + 6.0 * k, rx.hi.y - 4.0 * k)) };
 }
 
 // ---------------------------------------------------------------- pure log & reply queries
@@ -185,15 +213,18 @@ fn proto_panel_find_seq(proto_log: Rows<ProtoLogRow>, sel_seq: Int) -> Int {
     };
 }
 
+/// Strictly detects protocol error envelopes (`"error":`), never false-positives on `"paused":false`.
 fn proto_panel_reply_err(reply: Rows<Int>, rep_len: Int) -> Bool {
-    if rep_len < 12 { return false; }
-    let lim = min(rep_len - 5, 48);
+    if rep_len < 10 { return false; }
+    let lim = min(rep_len - 7, 48);
     let hit = loop lim with found = 0 {
         if found != 0 { 1 } else {
             let j = index();
-            let is_f = at(reply, j) == 102 && at(reply, j + 1) == 97 && at(reply, j + 2) == 108 && at(reply, j + 3) == 115 && at(reply, j + 4) == 101;
-            let is_e = at(reply, j) == 101 && at(reply, j + 1) == 114 && at(reply, j + 2) == 114 && at(reply, j + 3) == 111 && at(reply, j + 4) == 114;
-            if is_f || is_e { 1 } else { 0 }
+            let is_err_key = at(reply, j) == 34
+                && at(reply, j + 1) == 101 && at(reply, j + 2) == 114 && at(reply, j + 3) == 114
+                && at(reply, j + 4) == 111 && at(reply, j + 5) == 114 && at(reply, j + 6) == 34
+                && at(reply, j + 7) == 58;
+            if is_err_key { 1 } else { 0 }
         }
     };
     return hit != 0;
@@ -261,16 +292,16 @@ fn pp_wrap_prim(box_r: Rect, clip: Vec4, tag: Int, row_or_reply: Int, which_or_l
     );
 }
 
-fn pp_rx_metrics(area: Rect, sel_seq: Int, proto_log: Rows<ProtoLogRow>, reply: Rows<Int>, s: Float) -> Vec2 {
+fn pp_rx_metrics(area: Rect, sel_seq: Int, split: Float, proto_log: Rows<ProtoLogRow>, reply: Rows<Int>, s: Float) -> Vec2 {
     let k = ui_scale(s);
-    let rx_r = proto_panel_rx_rect(area, s);
+    let rx_r = proto_panel_rx_rect(area, s, split);
     let raw_rep = size(reply);
     let rep_len = if raw_rep > 0 && at(reply, raw_rep - 1) == 0 { raw_rep - 1 } else { raw_rep };
     let top_ext = size(proto_log) > 0 && at(proto_log, 0).valid && (at(proto_log, 0).origin != 0 || rep_len == 0);
     let disp_n = if sel_seq > 0 || top_ext { 96 } else { max(1, rep_len) };
-    let cols = max(8, int(floor(max(1.0, rect_size(rx_r).x - 14.0 * k) / proto_panel_adv(9.4 * k))));
-    let tot_h = float(max(1, (disp_n + cols - 1) / cols)) * (12.6 * k) + 8.0 * k;
-    let vh = max(12.0 * k, rect_size(rx_r).y - 22.0 * k);
+    let cols = max(8, int(floor(max(1.0, rect_size(rx_r).x - 24.0 * k) / proto_panel_adv(13.0 * k))));
+    let tot_h = float(max(1, (disp_n + cols - 1) / cols)) * (16.4 * k) + 10.0 * k;
+    let vh = max(12.0 * k, rect_size(rx_r).y - 9.0 * k);
     return vec2(max(0.0, tot_h - vh), vh);
 }
 
@@ -279,7 +310,7 @@ fn pp_rx_metrics(area: Rect, sel_seq: Int, proto_log: Rows<ProtoLogRow>, reply: 
 /// Initial state for a mounted PROTO Creation Protocol panel plugin.
 fn proto_panel_init() -> ProtoPanelState {
     return ProtoPanelState {
-        filter: 0, sel_seq: 0, log_scroll: 0.0, rx_scroll: 0.0,
+        filter: 0, sel_seq: 0, split_ratio: 0.48, log_scroll: 0.0, rx_scroll: 0.0,
         focus: false, buf: [0; 64], len: 0,
         drag_mode: 0, drag_anchor_y: 0.0, drag_start: 0.0,
         hover_kind: 0, hover_idx: -1,
@@ -297,6 +328,8 @@ fn proto_panel_step(
     blocked: Bool,
     proto_log: Rows<ProtoLogRow>,
     reply: Rows<Int>,
+    node_id: [Int; 20],
+    kernel_id: [Int; 24],
     q: Vec2,
     down: Bool,
     clicked: Bool,
@@ -304,91 +337,122 @@ fn proto_panel_step(
     press_enter: Bool,
     press_bs: Bool,
     press_esc: Bool,
+    press_tab: Bool,
     t0: Int, t1: Int, t2: Int,
     s: Float
 ) -> ProtoPanelState {
     let k = ui_scale(s);
+    let cur_split = proto_panel_split_clamped(prev.split_ratio);
     if !active {
         return ProtoPanelState {
             ..prev,
+            split_ratio: cur_split,
             focus: false, drag_mode: 0, hover_kind: 0, hover_idx: -1,
             cmd_kind: 0, cmd_arg: 0, capture_ptr: false, capture_kbd: false, cursor_id: 0
         };
     }
 
-    let log_r = proto_panel_log_rect(area, s);
-    let rx_r = proto_panel_rx_rect(area, s);
-    let log_sb = proto_panel_log_sb_rect(area, s);
-    let rx_sb = proto_panel_rx_sb_rect(area, s);
+    let log_r = proto_panel_log_rect(area, s, cur_split);
+    let rx_r = proto_panel_rx_rect(area, s, cur_split);
+    let log_sb = proto_panel_log_sb_rect(area, s, cur_split);
+    let rx_sb = proto_panel_rx_sb_rect(area, s, cur_split);
+    let split_hit = proto_panel_split_hit_rect(area, s, cur_split);
+    let pinned_prev = proto_panel_find_seq(proto_log, prev.sel_seq) >= 0;
+    let suggest_open = prev.focus && (prev.len == 0 || prev.buf[0] != 123) && pc_nth_match(prev.buf, prev.len, 0) >= 0;
+    let sbar = proto_panel_suggest_bar_rect(area, s);
 
     let match_cnt = proto_panel_count_matches(proto_log, prev.filter);
     let log_tot = float(match_cnt) * proto_panel_row_pitch(s) + 6.0 * k;
     let log_vh = max(12.0 * k, rect_size(log_r).y);
     let log_max_s = max(0.0, log_tot - log_vh);
-    let rx_m = pp_rx_metrics(area, prev.sel_seq, proto_log, reply, s);
+    let rx_m = pp_rx_metrics(area, prev.sel_seq, cur_split, proto_log, reply, s);
     let rx_max_s = rx_m.x;
     let rx_vh = rx_m.y;
 
     var hk = 0;
     var hi = -1;
     if !blocked && contains(content, q) {
-        if log_max_s > 1.0 && contains(log_sb, q) { hk = 7; }
-        else if rx_max_s > 1.0 && contains(rx_sb, q) { hk = 8; }
-        else if contains(proto_panel_input_rect(area, s), q) { hk = 2; }
-        else if contains(proto_panel_send_rect(area, s), q) { hk = 3; }
-        else if contains(proto_panel_clr_rect(area, s), q) { hk = 4; }
-        else {
-            loop 8 {
-                let ci = index();
-                if contains(proto_panel_chip_rect(area, s, ci), q) { hk = 1; hi = ci; break; }
+        if suggest_open && contains(sbar, q) {
+            loop 4 {
+                let si = index();
+                let oid = pc_nth_match(prev.buf, prev.len, si);
+                if oid >= 0 && contains(proto_panel_suggest_pill_rect(sbar, s, si), q) {
+                    hk = 10; hi = oid; break;
+                }
             }
-            if hk == 0 {
+        }
+        if hk == 0 {
+            if log_max_s > 1.0 && contains(log_sb, q) { hk = 7; }
+            else if rx_max_s > 1.0 && contains(rx_sb, q) { hk = 8; }
+            else if contains(split_hit, q) { hk = 9; }
+            else if contains(proto_panel_input_rect(area, s), q) { hk = 2; }
+            else if contains(proto_panel_send_rect(area, s), q) { hk = 3; }
+            else if contains(proto_panel_clr_rect(area, s), q) { hk = 4; }
+            else if pinned_prev && contains(proto_panel_live_pill_rect(area, s), q) { hk = 1; }
+            else {
                 loop 4 {
                     let fi = index();
                     if contains(proto_panel_filter_rect(area, s, fi), q) { hk = 5; hi = fi; break; }
                 }
-            }
-            if hk == 0 && contains(log_r, q) && match_cnt > 0 {
-                let scr = clamp(prev.log_scroll, 0.0, log_max_s);
-                let row_i = int(floor((q.y - (log_r.lo.y + 3.0 * k) + scr) / max(1.0, proto_panel_row_pitch(s))));
-                let li = proto_panel_nth_match(proto_log, prev.filter, row_i);
-                if li >= 0 { hk = 6; hi = li; }
+                if hk == 0 && contains(log_r, q) && match_cnt > 0 {
+                    let scr = clamp(prev.log_scroll, 0.0, log_max_s);
+                    let row_i = int(floor((q.y - (log_r.lo.y + 3.0 * k) + scr) / max(1.0, proto_panel_row_pitch(s))));
+                    let li = proto_panel_nth_match(proto_log, prev.filter, row_i);
+                    if li >= 0 { hk = 6; hi = li; }
+                }
             }
         }
     }
 
     let start_lsb = !blocked && clicked && hk == 7;
     let start_rsb = !blocked && clicked && hk == 8;
-    let next_drag = if !down { 0 } else if start_lsb { 1 } else if start_rsb { 2 } else { prev.drag_mode };
-    let next_ay = if start_lsb || start_rsb { q.y } else { prev.drag_anchor_y };
+    let start_sash = !blocked && clicked && hk == 9;
+    let next_drag = if !down { 0 } else if start_lsb { 1 } else if start_rsb { 2 } else if start_sash { 3 } else { prev.drag_mode };
+    let next_ay = if start_lsb || start_rsb || start_sash { q.y } else { prev.drag_anchor_y };
+
+    let body_y0 = area.lo.y + 25.0 * k;
+    let body_hi = max(body_y0 + 36.0 * k, proto_panel_prompt_y0(area, s) - 5.0 * k);
+    let next_split = if next_drag == 3 {
+        clamp((q.y - body_y0 - 4.0 * k) / max(1.0, body_hi - body_y0), 0.16, 0.84)
+    } else { cur_split };
 
     let click_box = !blocked && clicked && hk == 2;
     let click_send = !blocked && clicked && hk == 3;
     let click_clr = !blocked && clicked && hk == 4;
-    let blur = (clicked && !click_box && !click_send && !click_clr) || (prev.focus && press_esc && prev.len == 0);
-    let next_focus = if click_box || click_clr { true } else if blur { false } else { prev.focus };
+    let click_sug = !blocked && clicked && hk == 10 && hi >= 0;
+    let click_unpin = !blocked && clicked && hk == 1;
+    let blur = (clicked && !click_box && !click_send && !click_clr && !click_sug) || (prev.focus && press_esc && prev.len == 0);
+    let next_focus = if click_box || click_clr || click_sug { true } else if blur { false } else { prev.focus };
     let clear_now = click_clr || (prev.focus && press_esc && prev.len > 0);
 
-    var nbuf = if clear_now { [0; 64] } else { prev.buf };
-    var nlen = if clear_now { 0 } else { prev.len };
-    if !clear_now && prev.focus && press_bs && nlen > 0 {
+    let tab_op = if prev.focus && press_tab && (prev.len == 0 || prev.buf[0] != 123) {
+        pc_nth_match(prev.buf, prev.len, 0)
+    } else { -1 };
+    let apply_op = if click_sug { hi } else { tab_op };
+
+    var nbuf = if clear_now { [0; 64] }
+        else if apply_op >= 0 { pc_expand_buf(apply_op, node_id, kernel_id) }
+        else { prev.buf };
+    var nlen = if clear_now { 0 }
+        else if apply_op >= 0 { pc_expand_len(apply_op, node_id, kernel_id) }
+        else { prev.len };
+    if !clear_now && apply_op < 0 && prev.focus && press_bs && nlen > 0 {
         nlen -= 1;
         nbuf[nlen] = 0;
     }
-    if prev.focus && !clear_now && !press_enter {
+    if prev.focus && !clear_now && apply_op < 0 && !press_enter {
         if t0 >= 32 && t0 <= 126 && nlen < 64 { nbuf[nlen] = t0; nlen += 1; }
         if t1 >= 32 && t1 <= 126 && nlen < 64 { nbuf[nlen] = t1; nlen += 1; }
         if t2 >= 32 && t2 <= 126 && nlen < 64 { nbuf[nlen] = t2; nlen += 1; }
     }
 
-    let click_chip = !blocked && clicked && hk == 1 && hi >= 0 && hi < 8;
-    let fire_raw = nlen > 0 && ((prev.focus && press_enter) || click_send);
+    let fire_raw = nlen > 0 && apply_op < 0 && ((prev.focus && press_enter) || click_send);
     let click_filter = !blocked && clicked && hk == 5 && hi >= 0 && hi < 4;
     let next_filter = if click_filter { hi } else { prev.filter };
 
     let click_row = !blocked && clicked && hk == 6 && hi >= 0 && hi < size(proto_log);
     let row_seq = if click_row && at(proto_log, hi).valid { at(proto_log, hi).seq } else { 0 };
-    let next_sel_seq = if click_chip || fire_raw { 0 }
+    let next_sel_seq = if fire_raw || click_unpin { 0 }
         else if click_row && row_seq > 0 { if row_seq == prev.sel_seq { 0 } else { row_seq } }
         else { prev.sel_seq };
 
@@ -404,25 +468,26 @@ fn proto_panel_step(
         else if next_drag == 1 { d_log }
         else if !blocked && contains(log_r, q) { clamp(prev.log_scroll - wy * 26.0 * k, 0.0, log_max_s) }
         else { clamp(prev.log_scroll, 0.0, log_max_s) };
-    let next_rx_s = if click_chip || fire_raw || click_row { 0.0 }
+    let next_rx_s = if fire_raw || click_row || click_unpin { 0.0 }
         else if next_drag == 2 { d_rx }
         else if !blocked && contains(rx_r, q) { clamp(prev.rx_scroll - wy * 28.0 * k, 0.0, rx_max_s) }
         else { clamp(prev.rx_scroll, 0.0, rx_max_s) };
 
-    let cmd_kind = if click_chip { 1 } else if fire_raw { 2 } else { 0 };
+    let cmd_kind = if fire_raw { 2 } else { 0 };
     let next_seq = if cmd_kind != 0 { prev.cmd_seq + 1 } else { prev.cmd_seq };
-    let cur_id = if next_drag != 0 { 3 }
+    let cur_id = if next_drag == 3 || hk == 9 { 5 }
+        else if next_drag == 1 || next_drag == 2 { 3 }
         else if hk == 2 { 6 }
         else if hk != 0 { 1 }
         else { 0 };
 
     return ProtoPanelState {
-        filter: next_filter, sel_seq: next_sel_seq,
+        filter: next_filter, sel_seq: next_sel_seq, split_ratio: next_split,
         log_scroll: next_log_s, rx_scroll: next_rx_s,
         focus: next_focus, buf: nbuf, len: nlen,
         drag_mode: next_drag, drag_anchor_y: next_ay, drag_start: next_drag_start,
         hover_kind: hk, hover_idx: hi,
-        cmd_seq: next_seq, cmd_kind: cmd_kind, cmd_arg: if click_chip { hi } else { 0 },
+        cmd_seq: next_seq, cmd_kind: cmd_kind, cmd_arg: 0,
         capture_ptr: next_drag != 0 || contains(content, q),
         capture_kbd: next_focus,
         cursor_id: cur_id
@@ -430,35 +495,16 @@ fn proto_panel_step(
 }
 
 /// Converts a `ProtoPanelState` emission into a typed `ProtoCmd` row (`to protocol`).
-/// `node_mode`: true -> chips 5..6 emit `PROVE`/`TRACE` on `(node_id, node_kernel)`;
-///              false -> chips 5..6 emit `PAUSE`/`RESET` (graphless protocol console).
-fn proto_panel_cmd(
-    st: ProtoPanelState,
-    seq_id: Int,
-    node_mode: Bool,
-    has_node: Bool,
-    node_id: [Int; 20],
-    node_kernel: [Int; 24]
-) -> ProtoCmd {
+fn proto_panel_cmd(st: ProtoPanelState, seq_id: Int) -> ProtoCmd {
     if st.cmd_kind == 2 { return proto_cmd_raw(seq_id, st.buf); }
-    if st.cmd_kind != 1 { return proto_cmd_empty(); }
-    let a = st.cmd_arg;
-    if a == 3 { return proto_cmd_document_list(seq_id); }
-    if node_mode {
-        if a == 5 { return if has_node { proto_cmd_prove(seq_id, node_kernel) } else { proto_cmd_empty() }; }
-        if a == 6 { return if has_node { proto_cmd_node(seq_id, 16, node_id) } else { proto_cmd_empty() }; }
-        let code = match a { 0 => 10, 1 => 11, 2 => 12, 4 => 14, _ => 17 };
-        return proto_cmd_simple(seq_id, code);
-    }
-    let code = match a { 0 => 10, 1 => 11, 2 => 12, 4 => 14, 5 => 1, 6 => 2, _ => 17 };
-    return proto_cmd_simple(seq_id, code);
+    return proto_cmd_empty();
 }
 
 // ---------------------------------------------------------------- pure-JIT `UiPrim` emitter (`slots 0..159`)
 
-/// Emits slot `slot` (`0..159`) of the pluggable PROTO Creation Protocol Console on JIT.
-/// Slots: 0..6 header, 7..22 8 quick chips, 23..30 console input/send/clear, 31..40 4 filter pills + count,
-///        41..138 timeline container + 16 sliding rows, 140..145 TX/RX cards, 158..159 hover scrollbars.
+/// Emits slot `slot` (`0..159`) of the minimalist Human + AI PROTO Bus on JIT.
+/// Slots: 0..12 top bus bar, 15..112 stream + 16 rows, 115 split sash, 116..127 unified TX/RX inspector,
+///        131..139 bottom REPL + ghost, 140..149 floating TAB autocomplete bar, 158..159 hover scrollbars.
 fn proto_panel_emit_slot(
     slot: Int,
     st: ProtoPanelState,
@@ -466,8 +512,6 @@ fn proto_panel_emit_slot(
     content: Rect,
     proto_log: Rows<ProtoLogRow>,
     reply: Rows<Int>,
-    node_mode: Bool,
-    has_node: Bool,
     th: ProtoPanelTheme,
     ptr: Vec2,
     s: Float,
@@ -476,7 +520,8 @@ fn proto_panel_emit_slot(
     let k = ui_scale(s);
     let op = th.opacity;
     let area4 = ui_r2v(area);
-    let log_r = proto_panel_log_rect(area, s);
+    let split = proto_panel_split_clamped(st.split_ratio);
+    let log_r = proto_panel_log_rect(area, s, split);
     let log4 = ui_r2v(log_r);
     let match_cnt = proto_panel_count_matches(proto_log, st.filter);
     let log_tot = float(match_cnt) * proto_panel_row_pitch(s) + 6.0 * k;
@@ -485,12 +530,12 @@ fn proto_panel_emit_slot(
 
     if slot == 158 {
         if log_max_s <= 1.0 || !(contains(content, ptr) || st.drag_mode == 1) { return up_empty(); }
-        return up_scrollbar(proto_panel_log_sb_rect(area, s), log_scr, log_max_s, rect_size(log_r).y, false, st.hover_kind == 7, st.drag_mode == 1, s, ui_r2v(content));
+        return up_scrollbar(proto_panel_log_sb_rect(area, s, split), log_scr, log_max_s, rect_size(log_r).y, false, st.hover_kind == 7, st.drag_mode == 1, s, ui_r2v(content));
     }
     if slot == 159 {
-        let rx_m = pp_rx_metrics(area, st.sel_seq, proto_log, reply, s);
+        let rx_m = pp_rx_metrics(area, st.sel_seq, split, proto_log, reply, s);
         if rx_m.x <= 1.0 || !(contains(content, ptr) || st.drag_mode == 2) { return up_empty(); }
-        return up_scrollbar(proto_panel_rx_sb_rect(area, s), clamp(st.rx_scroll, 0.0, rx_m.x), rx_m.x, rx_m.y, false, st.hover_kind == 8, st.drag_mode == 2, s, ui_r2v(content));
+        return up_scrollbar(proto_panel_rx_sb_rect(area, s, split), clamp(st.rx_scroll, 0.0, rx_m.x), rx_m.x, rx_m.y, false, st.hover_kind == 8, st.drag_mode == 2, s, ui_r2v(content));
     }
 
     let raw_rep = size(reply);
@@ -503,181 +548,81 @@ fn proto_panel_emit_slot(
     let active_idx = if pinned { sel_idx } else if has_top { 0 } else { -1 };
     let active_ok = if pinned || live_ext { if active_idx >= 0 { at(proto_log, active_idx).ok } else { true } } else { !rep_err };
     let active_has = pinned || has_top || rep_len > 0;
+    let err_col = vec4(0.98, 0.34, 0.40, 1.0);
     let stat_col = if !active_has { vec4(th.dim.rgb, 0.75) }
-        else if !active_ok { vec4(0.98, 0.32, 0.38, 1.0) }
+        else if !active_ok { err_col }
         else if pinned || live_ext { pp_origin_col(at(proto_log, max(0, active_idx)).origin, th) }
         else { th.accent2 };
 
-    // ---- 0..6: Live Wire Header
-    if slot <= 6 {
-        let hdr_r = proto_panel_header_rect(area, s);
-        let h4 = ui_r2v(hdr_r);
-        let mid_y = rect_middle(hdr_r).y;
-        let ch = 10.0 * k;
-        let ty = mid_y - ch * 0.5;
-        let adv = proto_panel_adv(ch);
-        let rx_w = float(digit_count(rep_len)) * adv;
-        let rx_x = hdr_r.hi.x - 8.0 * k - rx_w - adv;
-        if slot == 0 {
-            let ca = mix(0.58, 0.90, op);
-            return up_sharp_box(
-                hdr_r, area4, 1.0, vec4(th.card_rgb * 1.08, ca), vec4(th.card_rgb * 0.90, ca),
-                vec4(stat_col.rgb, 0.85), vec4(th.accent.rgb, 0.35), vec4(th.border_rgb, 0.14),
-                0.08, clear(), 0.0, 0.0, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 0.0)
-            );
-        }
-        if slot == 1 { return up_disc(vec2(hdr_r.lo.x + 10.0 * k, mid_y), 2.8 * k, h4, stat_col); }
-        let sq = st.sel_seq;
-        let sw = float(digit_count(sq) + 1) * adv;
-        let sx = rx_x - 10.0 * k - sw;
-        let lx = rx_x - 10.0 * k - 4.0 * adv;
-        if slot == 6 && ((pinned && sx <= hdr_r.lo.x + 98.0 * k) || (!pinned && lx <= hdr_r.lo.x + 98.0 * k)) { return up_empty(); }
-        let org = if slot == 2 { vec2(hdr_r.lo.x + 18.0 * k, ty) }
-            else if slot == 3 { vec2(hdr_r.lo.x + 74.0 * k, ty) }
-            else if slot == 4 { vec2(rx_x, ty) }
-            else if slot == 5 { vec2(rx_x + rx_w, ty) }
-            else if pinned { vec2(sx + adv, ty) }
-            else { vec2(lx, ty) };
-        let len = if slot == 2 { 8 }
-            else if slot == 3 { if !active_has { 4 } else if !active_ok { 3 } else { 2 } }
-            else if slot == 4 { digit_count(rep_len) }
-            else if slot == 5 { 1 }
-            else if pinned { digit_count(sq) }
-            else { 4 };
-        let t0 = if slot == 2 { ivec4(up_pack4(80, 82, 79, 84), up_pack4(79, 67, 79, 76), 0, 0) }
-            else if slot == 3 {
-                if !active_has { ivec4(up_pack4(73, 68, 76, 69), 0, 0, 0) }
-                else if !active_ok { ivec4(up_pack4(69, 82, 82, 0), 0, 0, 0) }
-                else { ivec4(up_pack4(79, 75, 0, 0), 0, 0, 0) }
-            }
-            else if slot == 4 { up_pack_int(rep_len) }
-            else if slot == 5 { ivec4(66, 0, 0, 0) }
-            else if pinned { up_pack_int(sq) }
-            else { ivec4(up_pack4(76, 73, 86, 69), 0, 0, 0) };
-        let col = if slot == 2 || (slot == 6 && pinned) { th.ink }
-            else if slot == 3 { if !active_has { th.dim } else { stat_col } }
-            else if slot == 4 { th.accent2 }
-            else if slot == 5 { th.dim }
-            else { vec4(stat_col.rgb, 0.72 + 0.28 * breath) };
-        return up_text_packed(org, ch, len, t0, ivec4(0, 0, 0, 0), h4, col);
-    }
-
-    // ---- 7..22: 8 Quick-Op Chips (4x2)
-    if slot >= 7 && slot <= 22 {
-        let ci = (slot - 7) / 2;
-        let sub = (slot - 7) % 2;
-        let r = proto_panel_chip_rect(area, s, ci);
-        let hov = st.hover_kind == 1 && st.hover_idx == ci;
-        let nctx = node_mode && (ci == 5 || ci == 6) && has_node;
-        if sub == 0 {
-            let bg = if hov { vec4(th.accent.rgb, 0.28) } else { pp_card_bg(th) };
-            let bd = if hov { th.accent } else if nctx { vec4(th.accent2.rgb, 0.52) } else { pp_border(th) };
-            return up_rect(r, area4, 0.0, bg, 1.0, bd);
-        }
-        let ch = 9.0 * k;
-        let len = match ci { 0 => 6, 1 => 5, 2 => 7, 3 => 3, 4 => 7, 5 => 5, 6 => 5, _ => 4 };
-        let t0 = match ci {
-            0 => ivec4(up_pack4(83, 84, 65, 84), up_pack4(85, 83, 0, 0), 0, 0),
-            1 => ivec4(up_pack4(71, 82, 65, 80), up_pack4(72, 0, 0, 0), 0, 0),
-            2 => ivec4(up_pack4(75, 69, 82, 78), up_pack4(69, 76, 83, 0), 0, 0),
-            3 => ivec4(up_pack4(68, 79, 67, 0), 0, 0, 0),
-            4 => ivec4(up_pack4(72, 73, 83, 84), up_pack4(79, 82, 89, 0), 0, 0),
-            5 => if node_mode { ivec4(up_pack4(80, 82, 79, 86), up_pack4(69, 0, 0, 0), 0, 0) } else { ivec4(up_pack4(80, 65, 85, 83), up_pack4(69, 0, 0, 0), 0, 0) },
-            6 => if node_mode { ivec4(up_pack4(84, 82, 65, 67), up_pack4(69, 0, 0, 0), 0, 0) } else { ivec4(up_pack4(82, 69, 83, 69), up_pack4(84, 0, 0, 0), 0, 0) },
-            _ => ivec4(up_pack4(69, 86, 65, 76), 0, 0, 0)
-        };
-        let org = vec2(rect_middle(r).x - float(len) * proto_panel_adv(ch) * 0.5, rect_middle(r).y - ch * 0.5);
-        return up_text_packed(org, ch, len, t0, ivec4(0, 0, 0, 0), area4, if hov { th.ink } else if nctx { th.accent2 } else { vec4(th.ink.rgb, 0.86) });
-    }
-
-    // ---- 23..30: Interactive Console Input, `SEND` & Clear
-    if slot >= 23 && slot <= 30 {
-        let ir = proto_panel_input_rect(area, s);
-        let ch = 10.0 * k;
-        let adv = proto_panel_adv(ch);
-        let ty = rect_middle(ir).y - ch * 0.5;
-        let tx0 = ir.lo.x + 15.0 * k;
-        let vis_cols = max(6, int(floor(max(1.0, ir.hi.x - tx0 - 6.0 * k) / adv)));
-        let scroll_c = max(0, st.len - vis_cols + 1);
-        if slot == 23 {
-            let bd = if st.focus { th.accent } else if st.hover_kind == 2 { vec4(th.accent.rgb, 0.55) } else { pp_border(th) };
-            return up_rect(ir, area4, 0.0, vec4(th.track_rgb, 0.94), 1.0, bd);
-        }
-        if slot == 24 || slot == 25 {
-            let is_gt = slot == 24;
-            let nvis = min(32, min(vis_cols, max(0, st.len - scroll_c)));
-            let has_txt = st.len > 0;
-            let org = if is_gt { vec2(ir.lo.x + 6.0 * k, ty) } else { vec2(tx0, ty) };
-            let len = if is_gt { 1 } else if has_txt { nvis } else { 7 };
-            let t0 = if is_gt { ivec4(62, 0, 0, 0) }
-                else if has_txt { pp_pack_buf32_t0(st.buf, scroll_c, st.len) }
-                else { ivec4(up_pack4(111, 112, 32, 47), up_pack4(32, 123, 125, 0), 0, 0) };
-            let t1 = if !is_gt && has_txt { pp_pack_buf32_t1(st.buf, scroll_c, st.len) } else { ivec4(0, 0, 0, 0) };
-            let col = if is_gt { if st.focus { th.accent } else { th.dim } } else if has_txt { th.ink } else { vec4(th.dim.rgb, 0.65) };
-            return up_text_packed(org, ch, len, t0, t1, ui_r2v(ir), col);
-        }
-        if slot == 26 {
-            if !st.focus { return up_empty(); }
-            let cx = tx0 + float(st.len - scroll_c) * adv + 1.0 * k;
-            return up_rect(Rect { lo: vec2(cx - 0.75 * k, ir.lo.y + 4.5 * k), hi: vec2(cx + 0.75 * k, ir.hi.y - 4.5 * k) }, ui_r2v(ir), 0.0, vec4(th.accent.rgb, 0.45 + 0.55 * breath), 0.0, clear());
-        }
-        let sr = proto_panel_send_rect(area, s);
-        let en = st.len > 0;
-        let shov = st.hover_kind == 3;
-        if slot == 27 { return up_rect(sr, area4, 0.0, if en && shov { th.accent } else if en { vec4(th.accent.rgb, 0.28) } else { vec4(th.btn_rgb, 0.45) }, 1.0, if en { vec4(th.accent.rgb, 0.85) } else { pp_border(th) }); }
-        if slot == 28 {
-            let chs = 9.5 * k;
-            return up_text_packed(vec2(rect_middle(sr).x - 2.0 * proto_panel_adv(chs), rect_middle(sr).y - chs * 0.5), chs, 4, ivec4(up_pack4(83, 69, 78, 68), 0, 0, 0), ivec4(0, 0, 0, 0), area4, if en && shov { th.on_accent } else if en { th.ink } else { th.dim });
-        }
-        let cr = proto_panel_clr_rect(area, s);
-        let chov = st.hover_kind == 4;
-        if slot == 29 {
-            if th.clear_icon >= 0 {
-                return up_icon_btn(cr, area4, k, th.clear_icon, 0, if chov { vec4(1.0, 0.52, 0.58, 1.0) } else { th.dim }, if chov { vec4(0.95, 0.30, 0.38, 0.24) } else { vec4(th.btn_rgb, 0.45) }, if chov { vec4(0.95, 0.34, 0.42, 0.80) } else { pp_border(th) }, false, false, 0.0, 0.0);
-            }
-            return up_rect(cr, area4, 0.0, if chov { vec4(0.95, 0.30, 0.38, 0.24) } else { vec4(th.btn_rgb, 0.45) }, 1.0, if chov { vec4(0.95, 0.34, 0.42, 0.80) } else { pp_border(th) });
-        }
-        if th.clear_icon >= 0 { return up_empty(); }
-        return up_text_packed(vec2(rect_middle(cr).x - 0.5 * proto_panel_adv(ch), rect_middle(cr).y - ch * 0.5), ch, 1, ivec4(120, 0, 0, 0), ivec4(0, 0, 0, 0), area4, if chov { vec4(1.0, 0.52, 0.58, 1.0) } else { th.dim });
-    }
-
-    // ---- 31..40: 4 Source Filter Pills (`ALL / AI / UI / FS`) & Event Counter
-    if slot >= 31 && slot <= 40 {
-        if slot <= 38 {
-            let fi = (slot - 31) / 2;
-            let sub = (slot - 31) % 2;
+    // ---- 0..12: Top Single-Line Bus Bar (`ALL | AI | UI | FS` + Count + `LIVE / #seq` pill)
+    if slot <= 12 {
+        if slot <= 7 {
+            let fi = slot / 2;
+            let sub = slot % 2;
             let r = proto_panel_filter_rect(area, s, fi);
             let act = st.filter == fi;
             let hov = st.hover_kind == 5 && st.hover_idx == fi;
             let acc = if fi == 1 { th.accent2 } else if fi == 3 { th.state_accent } else { th.accent };
             if sub == 0 {
-                return up_rect(r, area4, 0.0, if act { vec4(acc.rgb, 0.24) } else if hov { vec4(th.btn_hover_rgb, 0.65) } else { pp_card_bg(th) }, 1.0, if act { acc } else if hov { vec4(acc.rgb, 0.55) } else { pp_border(th) });
+                let bg = if act { vec4(acc.rgb, 0.22) } else if hov { vec4(th.btn_hover_rgb, 0.62) } else { pp_card_bg(th) };
+                let bd = if act { acc } else if hov { vec4(acc.rgb, 0.55) } else { pp_border(th) };
+                return up_rect(r, area4, 2.5 * k, bg, 1.0, bd);
             }
-            let ch = 8.8 * k;
+            let ch = 10.8 * k;
             let len = if fi == 0 { 3 } else { 2 };
-            let t0 = match fi { 0 => ivec4(up_pack4(65, 76, 76, 0), 0, 0, 0), 1 => ivec4(up_pack4(65, 73, 0, 0), 0, 0, 0), 2 => ivec4(up_pack4(85, 73, 0, 0), 0, 0, 0), _ => ivec4(up_pack4(70, 83, 0, 0), 0, 0, 0) };
+            let t0 = match fi {
+                0 => ivec4(up_pack4(65, 76, 76, 0), 0, 0, 0),
+                1 => ivec4(up_pack4(65, 73, 0, 0), 0, 0, 0),
+                2 => ivec4(up_pack4(85, 73, 0, 0), 0, 0, 0),
+                _ => ivec4(up_pack4(70, 83, 0, 0), 0, 0, 0)
+            };
             return up_text_packed(vec2(rect_middle(r).x - float(len) * proto_panel_adv(ch) * 0.5, rect_middle(r).y - ch * 0.5), ch, len, t0, ivec4(0, 0, 0, 0), area4, if act { acc } else if hov { th.ink } else { th.dim });
         }
-        let ch = 8.8 * k;
-        let adv = proto_panel_adv(ch);
-        let ty = area.lo.y + 113.0 * k - ch * 0.5;
-        let cw = float(digit_count(match_cnt)) * adv;
-        let ev_x = area.hi.x - 4.0 * k - 6.0 * adv;
-        let num_x = ev_x - 3.0 * k - cw;
-        if num_x <= proto_panel_filter_rect(area, s, 3).hi.x + 6.0 * k { return up_empty(); }
-        let is_num = slot == 39;
-        return up_text_packed(vec2(if is_num { num_x } else { ev_x }, ty), ch, if is_num { digit_count(match_cnt) } else { 6 }, if is_num { up_pack_int(match_cnt) } else { ivec4(up_pack4(69, 86, 69, 78), up_pack4(84, 83, 0, 0), 0, 0) }, ivec4(0, 0, 0, 0), area4, if is_num { th.ink } else { th.dim });
+        let lr = proto_panel_live_pill_rect(area, s);
+        let l4 = ui_r2v(lr);
+        let mid_y = rect_middle(lr).y;
+        let ch_s = 10.6 * k;
+        let adv_s = proto_panel_adv(ch_s);
+        let ty = mid_y - ch_s * 0.5;
+        let pin_hov = pinned && st.hover_kind == 1;
+        if slot == 8 {
+            let bg = if pinned { if pin_hov { vec4(stat_col.rgb, 0.30) } else { vec4(stat_col.rgb, 0.16) } }
+                else { vec4(th.card_rgb, mix(0.42, 0.72, op)) };
+            let bd = if pinned { vec4(stat_col.rgb, if pin_hov { 0.95 } else { 0.70 }) } else { vec4(th.border_rgb, 0.24) };
+            return up_rect(lr, area4, 2.5 * k, bg, 1.0, bd);
+        }
+        if slot == 9 {
+            return up_ring_disc(vec2(lr.lo.x + 9.0 * k, mid_y), 3.8 * k, 0.8 * k, 1.9 * k, l4, vec4(stat_col.rgb, 0.44), stat_col);
+        }
+        let cw = float(digit_count(match_cnt)) * adv_s;
+        let cx = lr.lo.x - 8.0 * k - cw;
+        if (slot == 11 && !pinned) || (slot == 12 && cx <= proto_panel_filter_rect(area, s, 3).hi.x + 8.0 * k) {
+            return up_empty();
+        }
+        let org = if slot == 10 { vec2(lr.lo.x + 17.0 * k, ty) }
+            else if slot == 11 { vec2(lr.lo.x + 17.0 * k + adv_s, ty) }
+            else { vec2(cx, ty) };
+        let len = if slot == 10 { if pinned { 1 } else { 4 } }
+            else if slot == 11 { digit_count(st.sel_seq) }
+            else { digit_count(match_cnt) };
+        let t0 = if slot == 10 { if pinned { ivec4(35, 0, 0, 0) } else { ivec4(up_pack4(76, 73, 86, 69), 0, 0, 0) } }
+            else if slot == 11 { up_pack_int(st.sel_seq) }
+            else { up_pack_int(match_cnt) };
+        let col = if slot == 10 { if pinned { stat_col } else { vec4(stat_col.rgb, 0.76 + 0.24 * breath) } }
+            else if slot == 11 { th.ink }
+            else { vec4(th.dim.rgb, 0.90) };
+        return up_text_packed(org, ch_s, len, t0, ivec4(0, 0, 0, 0), if slot == 12 { area4 } else { l4 }, col);
     }
 
-    // ---- 41..138: Timeline Container + 16 Sliding-Window Rows
-    if slot == 41 { return up_rect(log_r, area4, 0.0, vec4(th.card_rgb * 0.84, mix(0.56, 0.90, op)), 1.0, pp_border(th)); }
-    if slot == 42 {
+    // ---- 15..112: Live Human + AI + FS Co-Creation Stream (container + 16 sliding rows)
+    if slot == 15 { return up_rect(log_r, area4, 3.0 * k, vec4(th.card_rgb * 0.82, mix(0.56, 0.90, op)), 1.0, vec4(th.border_rgb, 0.22)); }
+    if slot == 16 {
         if match_cnt > 0 { return up_empty(); }
-        return up_text_packed(vec2(log_r.lo.x + 8.0 * k, log_r.lo.y + 8.0 * k), 9.4 * k, 8, ivec4(up_pack4(78, 79, 32, 69), up_pack4(86, 69, 78, 84), 0, 0), ivec4(0, 0, 0, 0), log4, th.dim);
+        return up_text_packed(vec2(log_r.lo.x + 8.0 * k, log_r.lo.y + 8.0 * k), 11.4 * k, 5, ivec4(up_pack4(69, 77, 80, 84), up_pack4(89, 0, 0, 0), 0, 0), ivec4(0, 0, 0, 0), log4, th.dim);
     }
-    if slot >= 43 && slot <= 138 {
-        let ri = (slot - 43) / 6;
-        let sub = (slot - 43) % 6;
+    if slot >= 17 && slot <= 112 {
+        let ri = (slot - 17) / 6;
+        let sub = (slot - 17) % 6;
         let first_row = max(0, int(floor(log_scr / max(1.0, proto_panel_row_pitch(s)))));
         let want = first_row + ri;
         if want >= match_cnt { return up_empty(); }
@@ -689,58 +634,190 @@ fn proto_panel_emit_slot(
         let sel = st.sel_seq > 0 && st.sel_seq == row.seq;
         let hov = st.hover_kind == 6 && st.hover_idx == li;
         let ocol = pp_origin_col(row.origin, th);
+        let rcol = if !row.ok { err_col } else { ocol };
         let mid_y = rect_middle(rr).y;
-        let ch_r = 9.0 * k;
+        let ch_r = 11.8 * k;
         let adv = proto_panel_adv(ch_r);
         let ty = mid_y - ch_r * 0.5;
-        let tag_r = Rect { lo: vec2(rr.lo.x + 3.0 * k, rr.lo.y + 2.5 * k), hi: vec2(rr.lo.x + 23.0 * k, rr.hi.y - 2.5 * k) };
-        if sub == 0 { return up_rect(rr, log4, 0.0, if sel { vec4(ocol.rgb, 0.18) } else if hov { vec4(th.btn_hover_rgb, 0.60) } else { vec4(th.card_rgb * 1.05, 0.45) }, 1.0, if sel { vec4(ocol.rgb, 0.85) } else if hov { vec4(ocol.rgb, 0.45) } else { vec4(th.border_rgb, 0.10) }); }
-        if sub == 1 { return up_rect(tag_r, log4, 0.0, vec4(ocol.rgb, 0.18), 1.0, vec4(ocol.rgb, 0.62)); }
+        let tag_r = Rect { lo: vec2(rr.lo.x + 5.0 * k, rr.lo.y + 2.5 * k), hi: vec2(rr.lo.x + 25.0 * k, rr.hi.y - 2.5 * k) };
+        if sub == 0 {
+            let ca = mix(0.46, 0.86, op);
+            let brgb = if sel || hov { th.card_hover_rgb } else { th.card_rgb };
+            let c0 = if sel { vec4(rcol.rgb, 0.88) } else if hov { vec4(rcol.rgb, 0.52) } else { vec4(th.border_rgb, 0.14) };
+            return up_sharp_box(rr, log4, 1.0, vec4(brgb * 1.06, ca), vec4(brgb * 0.90, ca), c0, vec4(th.border_rgb, 0.12), vec4(th.border_rgb, 0.08), if sel { 0.09 } else if hov { 0.05 } else { 0.01 }, rcol, 2.0 * k, 0.0, rcol.rgb, rcol.rgb);
+        }
+        if sub == 1 { return up_rect(tag_r, log4, 2.0 * k, vec4(ocol.rgb, 0.16), 0.85, vec4(ocol.rgb, 0.54)); }
         if sub == 2 {
-            let cht = 8.2 * k;
+            let cht = 10.2 * k;
             return up_text_packed(vec2(rect_middle(tag_r).x - proto_panel_adv(cht), rect_middle(tag_r).y - cht * 0.5), cht, 2, pp_origin_t0(row.origin), ivec4(0, 0, 0, 0), log4, ocol);
         }
-        if sub == 3 { return up_text_packed(vec2(rr.lo.x + 35.0 * k, ty), ch_r, 9, up_pack_arr16(row.op), ivec4(0, 0, 0, 0), log4, if sel { th.ink } else { vec4(th.ink.rgb, 0.92) }); }
+        if sub == 3 { return up_text_packed(vec2(rr.lo.x + 30.0 * k, ty), ch_r, 9, up_pack_arr16(row.op), ivec4(0, 0, 0, 0), log4, if !row.ok { err_col } else if sel { th.ink } else { vec4(th.ink.rgb, 0.94) }); }
         if sub == 4 {
-            let snip_x = rr.lo.x + 89.0 * k;
+            let snip_x = rr.lo.x + 92.0 * k;
             let snip_w = (rr.hi.x - 42.0 * k) - snip_x;
-            if snip_w <= 22.0 * k { return up_empty(); }
-            return up_text_packed(vec2(snip_x, ty), ch_r, clamp(int(floor(snip_w / adv)), 1, 32), pp_pack_req32_t0(row.req), pp_pack_req32_t1(row.req), log4, vec4(th.dim.rgb, 0.88));
+            if snip_w <= 20.0 * k { return up_empty(); }
+            return up_text_packed(vec2(snip_x, ty), ch_r, clamp(int(floor(snip_w / adv)), 1, 32), pp_pack_req32_t0(row.req), pp_pack_req32_t1(row.req), log4, vec4(th.dim.rgb, 0.86));
         }
+        if !row.ok { return up_text_packed(vec2(rr.hi.x - 5.0 * k - 3.0 * adv, ty), ch_r, 3, ivec4(up_pack4(69, 82, 82, 0), 0, 0, 0), ivec4(0, 0, 0, 0), log4, err_col); }
         if row.origin == 2 && row.ms < 0.01 { return up_text_packed(vec2(rr.hi.x - 5.0 * k - 4.0 * adv, ty), ch_r, 4, ivec4(up_pack4(68, 73, 83, 75), 0, 0, 0), ivec4(0, 0, 0, 0), log4, th.state_accent); }
         let mw = float(number_width(row.ms, 1)) * adv;
-        return up_text_packed(vec2(rr.hi.x - 5.0 * k - mw - 2.0 * adv, ty), ch_r, number_width(row.ms, 1), up_pack_float(row.ms, 1), ivec4(0, 0, 0, 0), log4, th.accent2);
+        return up_text_packed(vec2(rr.hi.x - 5.0 * k - mw, ty), ch_r, number_width(row.ms, 1), up_pack_float(row.ms, 1), ivec4(0, 0, 0, 0), log4, th.accent2);
     }
 
-    // ---- 140..145: `TX REQ` & `RX REP` Cards
-    let tx_r = proto_panel_tx_rect(area, s);
-    let rx_r = proto_panel_rx_rect(area, s);
-    let use_row = (pinned || live_ext) && active_idx >= 0;
-    if slot == 140 {
-        let ocol = if use_row { pp_origin_col(at(proto_log, active_idx).origin, th) } else { th.accent };
-        return up_rect(tx_r, area4, 0.0, pp_card_bg(th), 1.0, if pinned { vec4(ocol.rgb, 0.52) } else { pp_border(th) });
+    // ---- 115: Draggable Horizontal Breathing Split Sash (Stream <-> Inspector)
+    if slot == 115 {
+        let cy = proto_panel_split_y(area, s, split);
+        let sr = Rect { lo: vec2(area.lo.x, cy - 4.0 * k), hi: vec2(area.hi.x, cy + 4.0 * k) };
+        return up_sash(sr, cy, false, false, breath, st.hover_kind == 9, st.drag_mode == 3, k, area4);
     }
-    if slot == 141 {
-        let ocol = if use_row { pp_origin_col(at(proto_log, active_idx).origin, th) } else { th.accent };
-        return up_text_packed(vec2(tx_r.lo.x + 7.0 * k, tx_r.lo.y + 3.5 * k), 8.4 * k, 6, ivec4(up_pack4(84, 88, 32, 82), up_pack4(69, 81, 0, 0), 0, 0), ivec4(0, 0, 0, 0), ui_r2v(tx_r), ocol);
+
+    // ---- 116..127: Unified Optical `TX / RX` Inspector Card
+    if slot >= 116 && slot <= 127 {
+        let tx_r = proto_panel_tx_rect(area, s, split);
+        let rx_r = proto_panel_rx_rect(area, s, split);
+        let insp_r = Rect { lo: tx_r.lo, hi: rx_r.hi };
+        let insp4 = ui_r2v(insp_r);
+        let use_row = (pinned || live_ext) && active_idx >= 0;
+        let arow = if active_idx >= 0 { at(proto_log, active_idx) } else { at(proto_log, 0) };
+        let ocol = if use_row || has_top { pp_origin_col(arow.origin, th) } else { th.accent };
+        let hdr_y1 = tx_r.lo.y + 16.5 * k;
+        let ch_m = 10.4 * k;
+        let adv_m = proto_panel_adv(ch_m);
+        let hy = tx_r.lo.y + 3.0 * k;
+        if slot == 116 {
+            let ca = mix(0.62, 0.94, op);
+            let c0 = if !active_ok { vec4(err_col.rgb, 0.72) } else if pinned { vec4(ocol.rgb, 0.65) } else { vec4(th.border_rgb, 0.30) };
+            return up_sharp_box(insp_r, area4, 1.0, vec4(th.card_rgb * 0.92, ca), vec4(th.card_rgb * 0.80, ca), c0, vec4(th.border_rgb, 0.16), vec4(th.border_rgb, 0.10), 0.04, stat_col, 2.0 * k, 0.0, stat_col.rgb, stat_col.rgb);
+        }
+        if slot >= 117 && slot <= 121 {
+            let show_row = use_row || has_top;
+            let show_bytes = rep_len > 0 && !use_row;
+            if ((slot == 117 || slot == 118) && !show_row) || ((slot == 120 || slot == 121) && !show_bytes) { return up_empty(); }
+            let st_len = if !active_has { 4 } else if !active_ok { 3 } else { 2 };
+            let st_x = insp_r.hi.x - 7.0 * k - float(st_len) * adv_m;
+            let bw = float(digit_count(rep_len) + 1) * adv_m;
+            let org = match slot {
+                117 => vec2(insp_r.lo.x + 8.0 * k, hy),
+                118 => vec2(insp_r.lo.x + 26.0 * k, hy),
+                119 => vec2(st_x, hy),
+                120 => vec2(st_x - 8.0 * k - bw, hy),
+                _ => vec2(st_x - 8.0 * k - adv_m, hy)
+            };
+            let len = match slot { 117 => 2, 118 => 12, 119 => st_len, 120 => digit_count(rep_len), _ => 1 };
+            let t0 = match slot {
+                117 => pp_origin_t0(arow.origin),
+                118 => up_pack_arr16(arow.op),
+                119 => if !active_has { ivec4(up_pack4(73, 68, 76, 69), 0, 0, 0) }
+                    else if !active_ok { ivec4(up_pack4(69, 82, 82, 0), 0, 0, 0) }
+                    else { ivec4(up_pack4(79, 75, 0, 0), 0, 0, 0) },
+                120 => up_pack_int(rep_len),
+                _ => ivec4(66, 0, 0, 0)
+            };
+            let col = match slot { 117 => ocol, 118 => th.ink, 119 => stat_col, _ => th.dim };
+            return up_text_packed(org, ch_m, len, t0, ivec4(0, 0, 0, 0), insp4, col);
+        }
+        if slot == 122 { return up_rect(Rect { lo: vec2(insp_r.lo.x + 4.0 * k, hdr_y1), hi: vec2(insp_r.hi.x - 4.0 * k, hdr_y1 + 0.8) }, insp4, 0.0, vec4(th.border_rgb, 0.20), 0.0, clear()); }
+        let tx_inner = Rect { lo: vec2(tx_r.lo.x + 17.0 * k, hdr_y1 + 2.5 * k), hi: vec2(tx_r.hi.x - 7.0 * k, tx_r.hi.y - 2.0 * k) };
+        if slot == 123 { return up_text_packed(vec2(tx_r.lo.x + 7.5 * k, hdr_y1 + 3.0 * k), 11.8 * k, 1, ivec4(62, 0, 0, 0), ivec4(0, 0, 0, 0), insp4, ocol); }
+        if slot == 124 {
+            if use_row || has_top { return pp_wrap_prim(tx_inner, ui_r2v(tx_inner), th.wrap_tag, if use_row { active_idx } else { 0 }, 0, 0.0, 12.6 * k, 15.2 * k, th); }
+            return up_text_packed(tx_inner.lo, 12.6 * k, 2, ivec4(up_pack4(45, 45, 0, 0), 0, 0, 0), ivec4(0, 0, 0, 0), ui_r2v(tx_inner), th.dim);
+        }
+        if slot == 125 { return up_rect(Rect { lo: vec2(insp_r.lo.x + 4.0 * k, rx_r.lo.y), hi: vec2(insp_r.hi.x - 4.0 * k, rx_r.lo.y + 0.8) }, insp4, 0.0, vec4(th.border_rgb, 0.22), 0.0, clear()); }
+        let rx_inner = Rect { lo: vec2(rx_r.lo.x + 17.0 * k, rx_r.lo.y + 4.5 * k), hi: vec2(rx_r.hi.x - 7.0 * k, rx_r.hi.y - 4.0 * k) };
+        if slot == 126 { return up_text_packed(vec2(rx_r.lo.x + 7.5 * k, rx_r.lo.y + 4.5 * k), 12.0 * k, 1, ivec4(60, 0, 0, 0), ivec4(0, 0, 0, 0), insp4, if !active_ok { err_col } else { th.accent2 }); }
+        if use_row || (rep_len == 0 && has_top) { return pp_wrap_prim(rx_inner, ui_r2v(rx_inner), th.wrap_tag, if use_row { active_idx } else { 0 }, 1, st.rx_scroll, 13.0 * k, 16.4 * k, th); }
+        if rep_len > 0 { return pp_wrap_prim(rx_inner, ui_r2v(rx_inner), th.wrap_tag, -1, rep_len, st.rx_scroll, 13.0 * k, 16.4 * k, th); }
+        return up_text_packed(rx_inner.lo, 13.0 * k, 5, ivec4(up_pack4(82, 69, 65, 68), up_pack4(89, 0, 0, 0), 0, 0), ivec4(0, 0, 0, 0), ui_r2v(rx_inner), th.dim);
     }
-    if slot == 142 {
-        let inner = Rect { lo: vec2(tx_r.lo.x + 7.0 * k, tx_r.lo.y + 14.5 * k), hi: vec2(tx_r.hi.x - 7.0 * k, tx_r.hi.y - 3.0 * k) };
-        if use_row || has_top { return pp_wrap_prim(inner, ui_r2v(inner), th.wrap_tag, if use_row { active_idx } else { 0 }, 0, 0.0, 9.0 * k, 11.4 * k, th); }
-        return up_text_packed(inner.lo, 9.0 * k, 2, ivec4(up_pack4(45, 45, 0, 0), 0, 0, 0), ivec4(0, 0, 0, 0), ui_r2v(inner), th.dim);
+
+    // ---- 131..139: Bottom Terminal Prompt Bar (`> op or {"op":...}` + Ghost + `RUN` + `×`)
+    if slot >= 131 && slot <= 139 {
+        let ir = proto_panel_input_rect(area, s);
+        let ch = 12.6 * k;
+        let adv = proto_panel_adv(ch);
+        let ty = rect_middle(ir).y - ch * 0.5;
+        let tx0 = ir.lo.x + 17.0 * k;
+        let vis_cols = max(6, int(floor(max(1.0, ir.hi.x - tx0 - 6.0 * k) / adv)));
+        let scroll_c = max(0, st.len - vis_cols + 1);
+        if slot == 132 {
+            let bd = if st.focus { th.accent } else if st.hover_kind == 2 { vec4(th.accent.rgb, 0.55) } else { pp_border(th) };
+            return up_rect(ir, area4, 3.0 * k, vec4(th.track_rgb, 0.94), 1.0, bd);
+        }
+        if slot == 133 || slot == 134 || slot == 139 {
+            let is_gt = slot == 133;
+            let is_ghost = slot == 139;
+            let top_op = if is_ghost && st.focus && st.len > 0 && st.buf[0] != 123 && scroll_c == 0 {
+                pc_nth_match(st.buf, st.len, 0)
+            } else { -1 };
+            let ghost_rem = if top_op >= 0 { pc_op_len(top_op) - st.len } else { 0 };
+            if is_ghost && ghost_rem <= 0 { return up_empty(); }
+            let nvis = min(32, min(vis_cols, max(0, st.len - scroll_c)));
+            let has_txt = st.len > 0;
+            let org = if is_gt { vec2(ir.lo.x + 6.5 * k, ty) } else if is_ghost { vec2(tx0 + float(st.len) * adv, ty) } else { vec2(tx0, ty) };
+            let len = if is_gt { 1 } else if is_ghost { min(9, ghost_rem) } else if has_txt { nvis } else { 16 };
+            let t0 = if is_gt { ivec4(62, 0, 0, 0) }
+                else if is_ghost { pc_ghost_pack0(top_op, st.len) }
+                else if has_txt { pp_pack_buf32_t0(st.buf, scroll_c, st.len) }
+                else { ivec4(up_pack4(111, 112, 32, 111), up_pack4(114, 32, 123, 34), up_pack4(111, 112, 34, 58), up_pack4(46, 46, 46, 125)) };
+            let t1 = if !is_gt && !is_ghost && has_txt { pp_pack_buf32_t1(st.buf, scroll_c, st.len) } else { ivec4(0, 0, 0, 0) };
+            let col = if is_gt { if st.focus { th.accent2 } else { th.dim } }
+                else if is_ghost { vec4(th.accent2.rgb, 0.44) }
+                else if has_txt { th.ink } else { vec4(th.dim.rgb, 0.62) };
+            return up_text_packed(org, ch, len, t0, t1, ui_r2v(ir), col);
+        }
+        if slot == 135 {
+            if !st.focus { return up_empty(); }
+            let cx = tx0 + float(st.len - scroll_c) * adv + 1.0 * k;
+            return up_rect(Rect { lo: vec2(cx - 0.75 * k, ir.lo.y + 4.5 * k), hi: vec2(cx + 0.75 * k, ir.hi.y - 4.5 * k) }, ui_r2v(ir), 0.0, vec4(th.accent2.rgb, 0.45 + 0.55 * breath), 0.0, clear());
+        }
+        let sr = proto_panel_send_rect(area, s);
+        let en = st.len > 0;
+        let shov = st.hover_kind == 3;
+        if slot == 136 { return up_rect(sr, area4, 3.0 * k, if en && shov { th.accent } else if en { vec4(th.accent.rgb, 0.28) } else { vec4(th.btn_rgb, 0.42) }, 1.0, if en { vec4(th.accent.rgb, 0.85) } else { pp_border(th) }); }
+        if slot == 137 {
+            let chs = 11.2 * k;
+            return up_text_packed(vec2(rect_middle(sr).x - 1.5 * proto_panel_adv(chs), rect_middle(sr).y - chs * 0.5), chs, 3, ivec4(up_pack4(82, 85, 78, 0), 0, 0, 0), ivec4(0, 0, 0, 0), area4, if en && shov { th.on_accent } else if en { th.ink } else { th.dim });
+        }
+        let cr = proto_panel_clr_rect(area, s);
+        let chov = st.hover_kind == 4;
+        if slot == 138 {
+            if th.clear_icon >= 0 {
+                return up_icon_btn(cr, area4, k, th.clear_icon, 0, if chov { vec4(1.0, 0.52, 0.58, 1.0) } else { th.dim }, if chov { vec4(0.95, 0.30, 0.38, 0.24) } else { vec4(th.btn_rgb, 0.42) }, if chov { vec4(0.95, 0.34, 0.42, 0.80) } else { pp_border(th) }, false, false, 0.0, 0.0);
+            }
+            return up_rect(cr, area4, 3.0 * k, if chov { vec4(0.95, 0.30, 0.38, 0.24) } else { vec4(th.btn_rgb, 0.42) }, 1.0, if chov { vec4(0.95, 0.34, 0.42, 0.80) } else { pp_border(th) });
+        }
+        if th.clear_icon >= 0 { return up_empty(); }
+        return up_text_packed(vec2(rect_middle(cr).x - 0.5 * proto_panel_adv(ch), rect_middle(cr).y - ch * 0.5), ch, 1, ivec4(120, 0, 0, 0), ivec4(0, 0, 0, 0), area4, if chov { vec4(1.0, 0.52, 0.58, 1.0) } else { th.dim });
     }
-    if slot == 143 {
-        let bd = if !active_ok { vec4(0.98, 0.34, 0.40, 0.62) } else if pinned { vec4(pp_origin_col(at(proto_log, active_idx).origin, th).rgb, 0.56) } else if active_has { vec4(th.accent2.rgb, 0.36) } else { pp_border(th) };
-        return up_rect(rx_r, area4, 0.0, vec4(th.card_rgb * 0.86, mix(0.62, 0.94, op)), 1.0, bd);
-    }
-    if slot == 144 {
-        return up_text_packed(vec2(rx_r.lo.x + 7.0 * k, rx_r.lo.y + 4.0 * k), 8.4 * k, 6, ivec4(up_pack4(82, 88, 32, 82), up_pack4(69, 80, 0, 0), 0, 0), ivec4(0, 0, 0, 0), ui_r2v(rx_r), if !active_ok { vec4(0.98, 0.42, 0.48, 1.0) } else { th.accent2 });
-    }
-    if slot == 145 {
-        let inner = Rect { lo: vec2(rx_r.lo.x + 7.0 * k, rx_r.lo.y + 18.0 * k), hi: vec2(rx_r.hi.x - 7.0 * k, rx_r.hi.y - 4.0 * k) };
-        if use_row || (rep_len == 0 && has_top) { return pp_wrap_prim(inner, ui_r2v(inner), th.wrap_tag, if use_row { active_idx } else { 0 }, 1, st.rx_scroll, 9.4 * k, 12.6 * k, th); }
-        if rep_len > 0 { return pp_wrap_prim(inner, ui_r2v(inner), th.wrap_tag, -1, rep_len, st.rx_scroll, 9.4 * k, 12.6 * k, th); }
-        return up_text_packed(inner.lo, 9.4 * k, 5, ivec4(up_pack4(82, 69, 65, 68), up_pack4(89, 0, 0, 0), 0, 0), ivec4(0, 0, 0, 0), ui_r2v(inner), th.dim);
+
+    // ---- 140..149: Floating Live `TAB` Autocomplete Suggestion Bar (only visible while focused!)
+    if slot >= 140 && slot <= 149 {
+        if !st.focus || (st.len > 0 && st.buf[0] == 123) { return up_empty(); }
+        if pc_nth_match(st.buf, st.len, 0) < 0 { return up_empty(); }
+        let bar = proto_panel_suggest_bar_rect(area, s);
+        let b4 = ui_r2v(bar);
+        let mid_y = rect_middle(bar).y;
+        if slot == 140 { return up_rect_shadow(bar, area4, 4.0 * k, vec4(th.hdr_rgb * 1.12, 0.96), 1.0, vec4(th.accent2.rgb, 0.50), vec2(0.0, -2.0 * k), 8.0 * k, 0.42); }
+        if slot == 141 {
+            let cht = 9.6 * k;
+            return up_text_packed(vec2(bar.lo.x + 7.0 * k, mid_y - cht * 0.5), cht, 3, ivec4(up_pack4(84, 65, 66, 0), 0, 0, 0), ivec4(0, 0, 0, 0), b4, th.accent2);
+        }
+        let si = (slot - 142) / 2;
+        let sub = (slot - 142) % 2;
+        let oid = pc_nth_match(st.buf, st.len, si);
+        if oid < 0 { return up_empty(); }
+        let pr = proto_panel_suggest_pill_rect(bar, s, si);
+        let hov = st.hover_kind == 10 && st.hover_idx == oid;
+        let is_top = si == 0 && st.len > 0;
+        if sub == 0 {
+            let bg = if hov { vec4(th.accent2.rgb, 0.28) } else if is_top { vec4(th.accent2.rgb, 0.16) } else { vec4(th.btn_rgb, 0.55) };
+            let bd = if hov || is_top { vec4(th.accent2.rgb, 0.72) } else { vec4(th.border_rgb, 0.24) };
+            return up_rect(pr, b4, 2.5 * k, bg, 1.0, bd);
+        }
+        let cho = 10.6 * k;
+        let olen = pc_op_len(oid);
+        return up_text_packed(vec2(rect_middle(pr).x - float(olen) * proto_panel_adv(cho) * 0.5, rect_middle(pr).y - cho * 0.5), cho, olen, pc_op_pack0(oid), ivec4(0, 0, 0, 0), ui_r2v(pr), if hov || is_top { th.ink } else { vec4(th.ink.rgb, 0.84) });
     }
     return up_empty();
 }
