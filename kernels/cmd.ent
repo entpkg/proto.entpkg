@@ -6,6 +6,10 @@ use "world.ent";
 
 /// Native typed Creation Protocol request row (`to protocol`).
 /// Field names match standard Creation Protocol keys (`docs/PROTOCOL.md`).
+/// Covers `param`, `pause` (`paused`/`step`/`time`), `write` (`override`/`values`),
+/// `snapshot`/`restore` (`slot`/`laws`/`structure`/`clear`), `compose`, `preview`,
+/// `thumbs`, `prove`, `trace`, `document`, `save`, `revert`, `undo`, `redo`, `reset`,
+/// plus a 128-byte `raw` passthrough for interactive REPL lines and custom ops.
 struct ProtoCmd {
     id: Int;
     op: [Int; 16];
@@ -13,20 +17,30 @@ struct ProtoCmd {
     node: [Int; 20];
     member: [Int; 24];
     kernel: [Int; 24];
+    port: [Int; 16];
+    slot: [Int; 24];
+    laws: [Int; 12];
+    structure: [Int; 12];
     text: [Int; 96];
-    raw: [Int; 64];
+    raw: [Int; 128];
     value_kind: Int;
     value: Float;
     vec: Vec4;
+    pause_mode: Int;      // 0 = omit `paused`, 1 = `paused: false`, 2 = `paused: true`
+    step: Int;            // >0 = `step: N` on `pause`
+    time: Float;          // >= 0.0 = `time: T` seek on `pause` (-1.0 = omit)
+    val_count: Int;       // count of elements in `values` for `write { override: true }`
+    values: [Float; 16];  // typed float payload for `write { override: true, values }`
     enabled: Bool;
     clear: Bool;
     list: Bool;
+    override: Bool;
 }
 
-/// Canonical Creation Protocol operation name lookup (`0..17`, else inactive `[0; 16]`).
+/// Canonical Creation Protocol operation name lookup (`0..20`, else inactive `[0; 16]`).
 ///   0=param, 1=pause, 2=reset, 3=compose, 4=preview, 5=undo, 6=redo, 7=thumbs,
 ///   8=save, 9=revert, 10=status, 11=graph, 12=kernels, 13=document,
-///   14=history, 15=prove, 16=trace, 17=evaluate.
+///   14=history, 15=prove, 16=trace, 17=evaluate, 18=write, 19=snapshot, 20=restore.
 fn proto_op_name(code: Int) -> [Int; 16] {
     return match code {
         0 => [112, 97, 114, 97, 109, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],         // "param"
@@ -47,6 +61,9 @@ fn proto_op_name(code: Int) -> [Int; 16] {
         15 => [112, 114, 111, 118, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],      // "prove"
         16 => [116, 114, 97, 99, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],        // "trace"
         17 => [101, 118, 97, 108, 117, 97, 116, 101, 0, 0, 0, 0, 0, 0, 0, 0],  // "evaluate"
+        18 => [119, 114, 105, 116, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],      // "write"
+        19 => [115, 110, 97, 112, 115, 104, 111, 116, 0, 0, 0, 0, 0, 0, 0, 0], // "snapshot"
+        20 => [114, 101, 115, 116, 111, 114, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0],  // "restore"
         _ => [0; 16]
     };
 }
@@ -60,14 +77,24 @@ fn proto_cmd_empty() -> ProtoCmd {
         node: [0; 20],
         member: [0; 24],
         kernel: [0; 24],
+        port: [0; 16],
+        slot: [0; 24],
+        laws: [0; 12],
+        structure: [0; 12],
         text: [0; 96],
-        raw: [0; 64],
+        raw: [0; 128],
         value_kind: 0,
         value: 0.0,
         vec: vec4(0.0, 0.0, 0.0, 1.0),
+        pause_mode: 0,
+        step: 0,
+        time: -1.0,
+        val_count: 0,
+        values: [0.0; 16],
         enabled: false,
         clear: false,
-        list: false
+        list: false,
+        override: false
     };
 }
 
@@ -142,30 +169,104 @@ fn proto_cmd_prove(id: Int, kernel_id: [Int; 24]) -> ProtoCmd {
     return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(15), kernel: kernel_id };
 }
 
+/// Steps a paused target world by `steps` ticks (positive or negative, `{"op":"pause","step":N}`).
+fn proto_cmd_pause_step_n(id: Int, steps: Int) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(1), step: steps };
+}
+
 /// Single-step a paused target world by 1 tick (`{"op":"pause","step":1}`).
 fn proto_cmd_pause_step(id: Int) -> ProtoCmd {
-    let raw: [Int; 64] = [
-        123, 34, 111, 112, 34, 58, 34, 112, 97, 117, 115, 101, 34, 44, 34, 115,
-        116, 101, 112, 34, 58, 49, 125, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-    ];
-    return ProtoCmd { ..proto_cmd_empty(), id: id, raw: raw };
+    return proto_cmd_pause_step_n(id, 1);
+}
+
+/// Explicitly sets paused state (`{"op":"pause","paused":true|false}`).
+fn proto_cmd_pause_set(id: Int, paused: Bool) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(1),
+        pause_mode: if paused { 2 } else { 1 }
+    };
 }
 
 /// Resumes a paused target world (`{"op":"pause","paused":false}`).
 fn proto_cmd_resume(id: Int) -> ProtoCmd {
-    let raw: [Int; 64] = [
-        123, 34, 111, 112, 34, 58, 34, 112, 97, 117, 115, 101, 34, 44, 34, 112,
-        97, 117, 115, 101, 100, 34, 58, 102, 97, 108, 115, 101, 125, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-    ];
-    return ProtoCmd { ..proto_cmd_empty(), id: id, raw: raw };
+    return proto_cmd_pause_set(id, false);
 }
 
-/// Raw JSON or shorthand op passthrough (auto-expands ergonomic `play` & `step` aliases).
-fn proto_cmd_raw(id: Int, raw_buf: [Int; 64]) -> ProtoCmd {
+/// Seeks the target world clock to `t_sec` seconds without changing paused state (`{"op":"pause","time":t_sec}`).
+fn proto_cmd_seek_time(id: Int, t_sec: Float) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(1),
+        time: max(0.0, t_sec)
+    };
+}
+
+/// Seeks the target world clock to `t_sec` seconds and sets paused state (`{"op":"pause","paused":...,"time":t_sec}`).
+fn proto_cmd_seek(id: Int, paused: Bool, t_sec: Float) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(1),
+        pause_mode: if paused { 2 } else { 1 },
+        time: max(0.0, t_sec)
+    };
+}
+
+/// Applies a transient typed float override to a node's output port (`{"op":"write","node":...,"port":...,"override":true,"values":[...]}`).
+fn proto_cmd_write_override(id: Int, node_id: [Int; 20], port_name: [Int; 16], count: Int, values: [Float; 16]) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(18),
+        node: node_id,
+        port: port_name,
+        val_count: clamp(count, 0, 16),
+        values: values,
+        override: true
+    };
+}
+
+/// Clears a transient port override on a node (`{"op":"write","node":...,"port":...,"override":false}`).
+fn proto_cmd_clear_override(id: Int, node_id: [Int; 20], port_name: [Int; 16]) -> ProtoCmd {
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(18),
+        node: node_id,
+        port: port_name,
+        clear: true
+    };
+}
+
+/// Captures live runtime state into a named in-memory snapshot slot (`{"op":"snapshot","slot":...}`).
+fn proto_cmd_snapshot_slot(id: Int, slot_name: [Int; 24]) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(19), slot: slot_name };
+}
+
+/// Clears a named in-memory snapshot slot (`{"op":"snapshot","slot":...,"clear":true}`).
+fn proto_cmd_clear_snapshot_slot(id: Int, slot_name: [Int; 24]) -> ProtoCmd {
+    return ProtoCmd { ..proto_cmd_empty(), id: id, op: proto_op_name(19), slot: slot_name, clear: true };
+}
+
+/// Restores live runtime state from a named in-memory snapshot slot.
+/// When `keep_current` is true, sets `"laws":"current"` and `"structure":"current"`.
+fn proto_cmd_restore_slot(id: Int, slot_name: [Int; 24], keep_current: Bool) -> ProtoCmd {
+    let cur = [99, 117, 114, 114, 101, 110, 116, 0, 0, 0, 0, 0]; // "current"
+    return ProtoCmd {
+        ..proto_cmd_empty(),
+        id: id,
+        op: proto_op_name(20),
+        slot: slot_name,
+        laws: if keep_current { cur } else { [0; 12] },
+        structure: if keep_current { cur } else { [0; 12] }
+    };
+}
+
+/// 128-byte raw JSON or shorthand op passthrough (auto-expands ergonomic `play` & `step` aliases).
+fn proto_cmd_raw128(id: Int, raw_buf: [Int; 128]) -> ProtoCmd {
     let is_play = raw_buf[0] == 112 && raw_buf[1] == 108 && raw_buf[2] == 97 && raw_buf[3] == 121 && raw_buf[4] == 0;
     if is_play { return proto_cmd_resume(id); }
     let is_step = raw_buf[0] == 115 && raw_buf[1] == 116 && raw_buf[2] == 101 && raw_buf[3] == 112 && raw_buf[4] == 0;
@@ -173,14 +274,29 @@ fn proto_cmd_raw(id: Int, raw_buf: [Int; 64]) -> ProtoCmd {
     return ProtoCmd { ..proto_cmd_empty(), id: id, raw: raw_buf };
 }
 
+/// 64-byte raw JSON or shorthand op passthrough (auto-expands ergonomic `play` & `step` aliases).
+fn proto_cmd_raw(id: Int, raw_buf: [Int; 64]) -> ProtoCmd {
+    let is_play = raw_buf[0] == 112 && raw_buf[1] == 108 && raw_buf[2] == 97 && raw_buf[3] == 121 && raw_buf[4] == 0;
+    if is_play { return proto_cmd_resume(id); }
+    let is_step = raw_buf[0] == 115 && raw_buf[1] == 116 && raw_buf[2] == 101 && raw_buf[3] == 112 && raw_buf[4] == 0;
+    if is_step { return proto_cmd_pause_step(id); }
+    var wide = [0; 128];
+    loop 64 {
+        let i = index();
+        wide[i] = raw_buf[i];
+    }
+    return ProtoCmd { ..proto_cmd_empty(), id: id, raw: wide };
+}
+
 // ---------------------------------------------------------------- pure 1-word `.esn` snippet formatters
 
-/// Character at offset `k` within `.esn` literal `vec3(r, g, b);` or `vec4(r, g, b, a);`.
-fn proto_vec_lit_ch(v: Vec4, is_v4: Bool, k: Int) -> Int {
+/// Character at offset `k` within `.esn` literal `vec2(x, y);`, `vec3(x, y, z);`, or `vec4(x, y, z, w);`
+/// (`kind == 3 => vec2`, `kind == 4 => vec3`, `kind == 5 => vec4`).
+fn proto_vecn_lit_ch(v: Vec4, kind: Int, k: Int) -> Int {
     if k == 0 { return 118; } // 'v'
     if k == 1 { return 101; } // 'e'
     if k == 2 { return 99; }  // 'c'
-    if k == 3 { return if is_v4 { 52 } else { 51 }; }
+    if k == 3 { return if kind == 3 { 50 } else if kind == 5 { 52 } else { 51 }; }
     if k == 4 { return 40; }  // '('
     let k1 = k - 5;
     let wx = number_width(v.x, 2);
@@ -192,13 +308,14 @@ fn proto_vec_lit_ch(v: Vec4, is_v4: Bool, k: Int) -> Int {
     let wy = number_width(v.y, 2);
     if k3 < wy { return number_code(v.y, 2, k3); }
     let k4 = k3 - wy;
+    if kind == 3 { return if k4 == 0 { 41 } else if k4 == 1 { 59 } else { 0 }; }
     if k4 == 0 { return 44; }
     if k4 == 1 { return 32; }
     let k5 = k4 - 2;
     let wz = number_width(v.z, 2);
     if k5 < wz { return number_code(v.z, 2, k5); }
     let k6 = k5 - wz;
-    if !is_v4 { return if k6 == 0 { 41 } else if k6 == 1 { 59 } else { 0 }; }
+    if kind != 5 { return if k6 == 0 { 41 } else if k6 == 1 { 59 } else { 0 }; }
     if k6 == 0 { return 44; }
     if k6 == 1 { return 32; }
     let k7 = k6 - 2;
@@ -206,6 +323,11 @@ fn proto_vec_lit_ch(v: Vec4, is_v4: Bool, k: Int) -> Int {
     if k7 < ww { return number_code(v.w, 2, k7); }
     let k8 = k7 - ww;
     return if k8 == 0 { 41 } else if k8 == 1 { 59 } else { 0 };
+}
+
+/// Character at offset `k` within `.esn` literal `vec3(r, g, b);` or `vec4(r, g, b, a);`.
+fn proto_vec_lit_ch(v: Vec4, is_v4: Bool, k: Int) -> Int {
+    return proto_vecn_lit_ch(v, if is_v4 { 5 } else { 4 }, k);
 }
 
 /// Character at offset `k` within `.esn` wire binding `<in_name> <- <src_node>.<out_name>;`.
@@ -266,7 +388,7 @@ fn proto_add_node_esn_ch(seq: Int, kr: KernelRow, k: Int) -> Int {
     return 0;
 }
 
-/// Character at offset `k` within `.esn` node parameter edit `<np.name> = <val|bool|vec3|vec4>;`.
+/// Character at offset `k` within `.esn` node parameter edit `<np.name> = <val|bool|vec2|vec3|vec4>;`.
 fn proto_node_param_esn_ch(np: ParamRow, val: Float, rgba: Vec4, is_vec: Bool, k: Int) -> Int {
     let lp = proto_len24(np.name);
     if k < lp { return np.name[k]; }
@@ -274,7 +396,7 @@ fn proto_node_param_esn_ch(np: ParamRow, val: Float, rgba: Vec4, is_vec: Bool, k
     if k1 == 0 || k1 == 2 { return 32; }
     if k1 == 1 { return 61; } // '='
     let k2 = k1 - 3;
-    if is_vec { return proto_vec_lit_ch(rgba, np.kind == 5, k2); }
+    if is_vec { return proto_vecn_lit_ch(rgba, if np.kind >= 3 && np.kind <= 5 { np.kind } else { 4 }, k2); }
     if np.kind == 2 {
         let on = val > 0.5;
         let lb = if on { 4 } else { 5 };

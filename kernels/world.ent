@@ -12,6 +12,7 @@ struct StatusRow {
     can_redo: Bool;
     preview_node: Int;
     frame: Int;
+    time: Float;
     fps: Float;
     frame_ms: Float;
     cpu_ms: Float;
@@ -38,6 +39,7 @@ struct StatusRow {
 ///   - Rows `status.param_count .. status.param_count + status.node_param_count`:
 ///     node-local params (`node >= 0`, `scene_param = bound scene param or -1`)
 /// `min`, `max`, `step` carry strictly factual declared bounds (`0.0` when undeclared).
+/// `handle` and `handle_anchor` reflect declared `@handle(...)` metadata verbatim.
 struct ParamRow {
     index: Int;
     valid: Bool;
@@ -56,6 +58,8 @@ struct ParamRow {
     max: Float;
     step: Float;
     overridden: Bool;
+    handle: [Int; 12];
+    handle_anchor: Int;
 }
 
 /// Raw policy-free graph node facts (`__world__/nodes.json`).

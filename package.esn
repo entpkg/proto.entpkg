@@ -1,25 +1,21 @@
-//! `proto@1` — Symmetric Typed-Field World Reflection, Creation Protocol Contract & Pluggable Console Panel!
+//! `proto@1` — Symmetric Typed-Field World Reflection, Creation Protocol Contract & Autocomplete!
 //!
-//! Encapsulates the canonical `W <-> S` boundary shared by any self-hosted Shell, HUD, profiler,
-//! or pluggable Studio mounted over a target world via `--shell`:
-//!   - `world.ent`: All 9 canonical `__world__/*` reflection schemas (`StatusRow`, `ParamRow`,
-//!                  `RawNodeRow`, `EdgeRow`, `PortRow`, `TimingRow`, `KernelRow`, `SwatchRow`,
-//!                  `ProtoLogRow`) plus pure-`.ent` queries (`param_ui_range`, `node_live_ms`,
-//!                  `kernel_display_cat`, `kernel_out_is_image`, `same_type24`).
-//!   - `cmd.ent`:   Typed `ProtoCmd` request schema for `to protocol` (`domain = 1`, zero JSON
-//!                  templates!), canonical op-name table, pure 1-word `.esn` snippet formatters,
-//!                  and ergonomic request builders.
+//! Pure zero-UI capability package encapsulating the canonical `W <-> S` boundary shared by
+//! any self-hosted Shell, HUD, profiler, or pluggable Studio mounted over a target world via `--shell`:
+//!   - `world.ent`: All 9 canonical `__world__/*` reflection schemas (`StatusRow` incl. `time`,
+//!                  `ParamRow` incl. `handle`/`handle_anchor`, `RawNodeRow`, `EdgeRow`, `PortRow`,
+//!                  `TimingRow`, `KernelRow`, `SwatchRow`, `ProtoLogRow`) plus pure-`.ent` queries
+//!                  (`param_ui_range`, `node_live_ms`, `kernel_display_cat`, `kernel_out_is_image`,
+//!                  `same_type24`).
+//!   - `cmd.ent`:   Typed `ProtoCmd` request schema for `to protocol` (`pause`/`seek`/`step`,
+//!                  `write` overrides, `snapshot`/`restore` slots, `param`, `compose`, `preview`,
+//!                  `thumbs`, `prove`, `trace` — zero JSON templates!), canonical op-name table,
+//!                  pure 1-word `.esn` snippet formatters, and ergonomic request builders.
 //!   - `stage.ent`: Declarative 7-slot `StageRoute` helper (`proto_route_slot`) for `to stage`
 //!                  input/viewport/cursor arbitration.
 //!   - `complete.ent`: 24-op Creation Protocol autocomplete engine (case-insensitive prefix
 //!                     matching, inline ghost suffix, smart `Tab` JSON template expansion).
-//!   - `panel.ent`: Zero-font, zero-shell-chrome pluggable minimalist Human + AI PROTO Bus panel
-//!                  (`ProtoPanelState`, `ProtoPanelTheme`, `proto_panel_step`, `proto_panel_cmd`,
-//!                  `proto_panel_emit_slot`, draggable optical split sash & `Tab` autocomplete)
-//!                  designed to plug into any `ui_ecs.entpkg` Studio Chassis.
 package proto@1 { language = 3; ir = 1; }
 
 use "text.entpkg";
-use "ui.entpkg";
-use "ui_ecs.entpkg";
 use "kernels/";
