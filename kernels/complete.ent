@@ -1,11 +1,23 @@
 // Pure-JIT Creation Protocol Command Autocomplete Engine (`proto.entpkg`):
 //   - 24 real Creation Protocol ops + smart aliases (`play`, `step`, `trace`, `prove`, `param`, `compose`, ...)
-//   - Case-insensitive prefix matcher for inline ghost completion + `Tab` accept + clickable pills
+//   - Case-insensitive prefix matcher for inline ghost completion + `Tab` accept
 //   - Auto-fills active target `node_id` / `kernel_id` into `trace` & `prove` JSON templates
-use "ui.entpkg";
-use "ui_ecs.entpkg";
 
 fn pc_op_count() -> Int { return 24; }
+
+fn pc_pack4(a: Int, b: Int, c: Int, d: Int) -> Int {
+    return (a & 255) | ((b & 255) << 8) | ((c & 255) << 16) | ((d & 255) << 24);
+}
+
+fn pc_unpack_char(t0: IVec4, k: Int) -> Int {
+    let w = match k / 4 {
+        0 => t0.x,
+        1 => t0.y,
+        2 => t0.z,
+        _ => t0.w
+    };
+    return (w >> ((k % 4) * 8)) & 255;
+}
 
 fn pc_lower(c: Int) -> Int {
     return if c >= 65 && c <= 90 { c + 32 } else { c };
@@ -42,36 +54,36 @@ fn pc_op_len(op: Int) -> Int {
 
 fn pc_op_pack0(op: Int) -> IVec4 {
     return match op {
-        0 => ivec4(up_pack4(115, 116, 97, 116), up_pack4(117, 115, 0, 0), 0, 0),
-        1 => ivec4(up_pack4(103, 114, 97, 112), up_pack4(104, 0, 0, 0), 0, 0),
-        2 => ivec4(up_pack4(107, 101, 114, 110), up_pack4(101, 108, 115, 0), 0, 0),
-        3 => ivec4(up_pack4(99, 97, 116, 97), up_pack4(108, 111, 103, 0), 0, 0),
-        4 => ivec4(up_pack4(104, 105, 115, 116), up_pack4(111, 114, 121, 0), 0, 0),
-        5 => ivec4(up_pack4(112, 97, 117, 115), up_pack4(101, 0, 0, 0), 0, 0),
-        6 => ivec4(up_pack4(112, 108, 97, 121), 0, 0, 0),
-        7 => ivec4(up_pack4(115, 116, 101, 112), 0, 0, 0),
-        8 => ivec4(up_pack4(116, 114, 97, 99), up_pack4(101, 0, 0, 0), 0, 0),
-        9 => ivec4(up_pack4(112, 114, 111, 118), up_pack4(101, 0, 0, 0), 0, 0),
-        10 => ivec4(up_pack4(112, 97, 114, 97), up_pack4(109, 0, 0, 0), 0, 0),
-        11 => ivec4(up_pack4(99, 111, 109, 112), up_pack4(111, 115, 101, 0), 0, 0),
-        12 => ivec4(up_pack4(112, 114, 101, 118), up_pack4(105, 101, 119, 0), 0, 0),
-        13 => ivec4(up_pack4(100, 111, 99, 117), up_pack4(109, 101, 110, 116), 0, 0),
-        14 => ivec4(up_pack4(101, 118, 97, 108), up_pack4(117, 97, 116, 101), 0, 0),
-        15 => ivec4(up_pack4(114, 101, 115, 101), up_pack4(116, 0, 0, 0), 0, 0),
-        16 => ivec4(up_pack4(115, 97, 118, 101), 0, 0, 0),
-        17 => ivec4(up_pack4(117, 110, 100, 111), 0, 0, 0),
-        18 => ivec4(up_pack4(114, 101, 100, 111), 0, 0, 0),
-        19 => ivec4(up_pack4(118, 101, 114, 105), up_pack4(102, 121, 0, 0), 0, 0),
-        20 => ivec4(up_pack4(117, 110, 105, 118), up_pack4(101, 114, 115, 101), 0, 0),
-        21 => ivec4(up_pack4(115, 110, 97, 112), up_pack4(115, 104, 111, 116), 0, 0),
-        22 => ivec4(up_pack4(114, 101, 118, 101), up_pack4(114, 116, 0, 0), 0, 0),
-        _ => ivec4(up_pack4(97, 116, 116, 101), up_pack4(110, 116, 105, 111), up_pack4(110, 0, 0, 0), 0)
+        0 => ivec4(pc_pack4(115, 116, 97, 116), pc_pack4(117, 115, 0, 0), 0, 0),
+        1 => ivec4(pc_pack4(103, 114, 97, 112), pc_pack4(104, 0, 0, 0), 0, 0),
+        2 => ivec4(pc_pack4(107, 101, 114, 110), pc_pack4(101, 108, 115, 0), 0, 0),
+        3 => ivec4(pc_pack4(99, 97, 116, 97), pc_pack4(108, 111, 103, 0), 0, 0),
+        4 => ivec4(pc_pack4(104, 105, 115, 116), pc_pack4(111, 114, 121, 0), 0, 0),
+        5 => ivec4(pc_pack4(112, 97, 117, 115), pc_pack4(101, 0, 0, 0), 0, 0),
+        6 => ivec4(pc_pack4(112, 108, 97, 121), 0, 0, 0),
+        7 => ivec4(pc_pack4(115, 116, 101, 112), 0, 0, 0),
+        8 => ivec4(pc_pack4(116, 114, 97, 99), pc_pack4(101, 0, 0, 0), 0, 0),
+        9 => ivec4(pc_pack4(112, 114, 111, 118), pc_pack4(101, 0, 0, 0), 0, 0),
+        10 => ivec4(pc_pack4(112, 97, 114, 97), pc_pack4(109, 0, 0, 0), 0, 0),
+        11 => ivec4(pc_pack4(99, 111, 109, 112), pc_pack4(111, 115, 101, 0), 0, 0),
+        12 => ivec4(pc_pack4(112, 114, 101, 118), pc_pack4(105, 101, 119, 0), 0, 0),
+        13 => ivec4(pc_pack4(100, 111, 99, 117), pc_pack4(109, 101, 110, 116), 0, 0),
+        14 => ivec4(pc_pack4(101, 118, 97, 108), pc_pack4(117, 97, 116, 101), 0, 0),
+        15 => ivec4(pc_pack4(114, 101, 115, 101), pc_pack4(116, 0, 0, 0), 0, 0),
+        16 => ivec4(pc_pack4(115, 97, 118, 101), 0, 0, 0),
+        17 => ivec4(pc_pack4(117, 110, 100, 111), 0, 0, 0),
+        18 => ivec4(pc_pack4(114, 101, 100, 111), 0, 0, 0),
+        19 => ivec4(pc_pack4(118, 101, 114, 105), pc_pack4(102, 121, 0, 0), 0, 0),
+        20 => ivec4(pc_pack4(117, 110, 105, 118), pc_pack4(101, 114, 115, 101), 0, 0),
+        21 => ivec4(pc_pack4(115, 110, 97, 112), pc_pack4(115, 104, 111, 116), 0, 0),
+        22 => ivec4(pc_pack4(114, 101, 118, 101), pc_pack4(114, 116, 0, 0), 0, 0),
+        _ => ivec4(pc_pack4(97, 116, 116, 101), pc_pack4(110, 116, 105, 111), pc_pack4(110, 0, 0, 0), 0)
     };
 }
 
 fn pc_op_char(op: Int, k: Int) -> Int {
     if k < 0 || k >= pc_op_len(op) { return 0; }
-    return up_unpack_char(pc_op_pack0(op), ivec4(0, 0, 0, 0), k);
+    return pc_unpack_char(pc_op_pack0(op), k);
 }
 
 /// True when `buf[0..blen]` is a case-insensitive prefix of op `op` (and not raw `{...}` JSON).
@@ -107,7 +119,7 @@ fn pc_ghost_pack0(op: Int, blen: Int) -> IVec4 {
     let c4 = pc_op_char(op, blen + 4); let c5 = pc_op_char(op, blen + 5);
     let c6 = pc_op_char(op, blen + 6); let c7 = pc_op_char(op, blen + 7);
     let c8 = pc_op_char(op, blen + 8);
-    return ivec4(up_pack4(c0, c1, c2, c3), up_pack4(c4, c5, c6, c7), up_pack4(c8, 0, 0, 0), 0);
+    return ivec4(pc_pack4(c0, c1, c2, c3), pc_pack4(c4, c5, c6, c7), pc_pack4(c8, 0, 0, 0), 0);
 }
 
 fn pc_str_len20(a: [Int; 20]) -> Int {
@@ -204,20 +216,4 @@ fn pc_expand_buf(op: Int, node_id: [Int; 20], kernel_id: [Int; 24]) -> [Int; 64]
         out[k] = ch;
     }
     return out;
-}
-
-/// Floating horizontal autocomplete suggestion bar hovering 2px above the bottom REPL prompt.
-fn proto_panel_suggest_bar_rect(area: Rect, s: Float) -> Rect {
-    let k = ui_scale(s);
-    let y1 = max(area.lo.y + 44.0 * k, area.hi.y - 26.0 * k);
-    return Rect { lo: vec2(area.lo.x, max(area.lo.y + 24.0 * k, y1 - 21.0 * k)), hi: vec2(area.hi.x, y1) };
-}
-
-/// Slot `idx` (`0..3`) pill rect inside the floating autocomplete strip.
-fn proto_panel_suggest_pill_rect(bar: Rect, s: Float, idx: Int) -> Rect {
-    let k = ui_scale(s);
-    let gap = 4.0 * k;
-    let pw = max(36.0 * k, (rect_size(bar).x - 42.0 * k - 3.0 * gap) * 0.25);
-    let x0 = bar.lo.x + 36.0 * k + float(idx) * (pw + gap);
-    return Rect { lo: vec2(x0, bar.lo.y + 2.5 * k), hi: vec2(min(bar.hi.x - 3.0 * k, x0 + pw), bar.hi.y - 2.5 * k) };
 }
